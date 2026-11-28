@@ -4,7 +4,7 @@
 
 **面向视频与音频工作流的本地工具箱。**
 
-当前正式版 **v1.3.2**
+当前正式版 **v1.3.3**
 
 [![正式版](https://img.shields.io/github/v/release/PowerT-0704/W3F7-Video-Toolsbar?label=release&style=flat-square)](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/latest)
 [![Release 附件累计下载](https://img.shields.io/github/downloads/PowerT-0704/W3F7-Video-Toolsbar/total?label=downloads&style=flat-square)](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases)
@@ -12,9 +12,9 @@
 [![MIT 许可](https://img.shields.io/badge/license-MIT-805abc?style=flat-square)](LICENSE)
 [![FFmpeg](https://img.shields.io/badge/engine-FFmpeg-4e9a76?style=flat-square)](https://ffmpeg.org/download.html#build-windows)
 
-[📦 Windows x64 安装版](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.2/W3F7-Video-Toolsbar-1.3.2-Setup-x64.exe) · [🗜️ 便携版 ZIP](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.2/W3F7-Video-Toolsbar-1.3.2-win-x64.zip) · [⚡ 单文件 BAT](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.2/W3F7-Video-Cover.bat) · [🔐 SHA-256 校验清单](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.2/SHA256SUMS-v1.3.2.txt) · [发布说明](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/tag/v1.3.2)
+[📦 Windows x64 安装版](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.3/W3F7-Video-Toolsbar-1.3.3-Setup-x64.exe) · [🗜️ 便携版 ZIP](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.3/W3F7-Video-Toolsbar-1.3.3-win-x64.zip) · [⚡ 单文件 BAT](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.3/W3F7-Video-Cover.bat) · [🔐 SHA-256 校验清单](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.3/SHA256SUMS-v1.3.3.txt) · [发布说明](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/tag/v1.3.3)
 
-[功能速览](#功能速览) · [界面预览](#界面预览) · [功能展示](#功能展示) · [设置与关于](#设置与关于) · [快速开始](#快速开始) · [开发路线图](ROADMAP.md) · [历史验收记录](docs/verification.md)
+[功能速览](#功能速览) · [界面预览](#界面预览) · [功能展示](#功能展示) · [快速开始](#快速开始) · [开发路线图](ROADMAP.md) · [历史验收记录](docs/verification.md)
 
 </div>
 
@@ -98,11 +98,23 @@
 
 | 封面方式 | 成品 | 处理方式 |
 | --- | --- | --- |
-| 仅内嵌封面（默认） | `原名_cover.mp4` | 写入内嵌封面，保留原有音视频编码 |
-| 仅添加至第一帧 | `原名_firstframe.mp4` | 仅编码封面图，在原视频前插入一帧 |
-| 内嵌并添加至第一帧 | `原名_cover_firstframe.mp4` | 同时写入内嵌封面并在开头插入一帧 |
+| 仅内嵌封面（默认） | `原名_cover_jpeg.mp4` 或 `原名_cover.mp4` | 内嵌 JPEG 或 PNG，保留原音视频码流、首帧和时长 |
+| 仅添加至第一帧 | `原名_firstframe.mp4` | 在开头加一帧封面，将整条主视频统一编码为 H.264 `avc1` |
+| 内嵌并添加至第一帧 | `原名_cover_firstframe.mp4` | 采用同一首帧处理，并单独写入 JPEG 或 PNG 封面附件 |
 
-使用首帧方式时，封面等比缩放并居中补边，播放时仅出现一帧。原视频帧和音轨用流复制，音轨、可复制的字幕轨及章节时间同步后移。有章节的源视频会为新增帧单列「封面帧」章节。首帧副本不保留摄影机时码。首帧方式需要含 `libx264` 和 `setts` 的 FFmpeg，支持单主视频轨的 8 位 H.264 SDR MP4。手机相册与发布平台按各自规则取图。
+需要内嵌时可选择「内嵌格式」，默认 JPEG。JPEG 为基线编码，透明区域合成黑色。选择 PNG 可保留 PNG 原图和透明度，JPEG 源图会转换为 PNG。
+
+`avc1` 和 `avc3` 是 MP4 主视频的 H.264 标记。内嵌的 JPEG 或 PNG 是独立的封面附件。「仅内嵌封面」会保留源视频标记。例如，`avc1` 原片写入封面后仍是 `avc1`；Android 应用是否用这张图作缩略图取决于该应用的取图方式。
+
+使用首帧方式时，封面等比缩放并居中补边，只占一个源帧间隔。原画幅、显示方向与帧间时间保留，原音轨和可复制的字幕轨同步后移。有章节的源视频会为新增帧单列「封面帧」章节。首帧副本省略摄影机时码，需要含 `libx264` 和 `setts` 的 FFmpeg，支持单主视频轨的 8 位 H.264 SDR MP4。
+
+#### v1.3.3 修复的相册黑图
+
+旧版首帧方式只编码封面帧，再用 H.264 `avc3` 与原视频码流拼接。两段携带各自的 H.264 参数集。FFmpeg 能解出封面帧，但 iQOO 15 Ultra 的 OriginOS 相册 11.0.6.8 在这份拼接成品上仍显示黑图。Android MediaStore 能读到仅内嵌的 JPEG 和 PNG，OriginOS 相册列表仍显示原片开头的黑画面。保留黑色首帧并转为 HEVC 后，结果相同。
+
+本版统一编码首帧和后续画面为 H.264 `avc1`。同源 2K60 样片实测由 4,319 帧变为 4,320 帧，只多 16.67 毫秒。仅首帧、首帧加 JPEG、首帧加 PNG 经普通文件传输入库后，均在这台 iQOO 的相册列表显示蓝色封面并可播放。HEVC 单帧对照也能显示封面。
+
+用户补测的 iOS 与 HarmonyOS 相册也能显示首帧封面，仅内嵌封面未显示。要在这些已测手机相册显示指定封面，可以选择方式 2「仅添加至第一帧」或方式 3「内嵌并添加至第一帧」。微信和 QQ 的发布入口各自决定取图方式。 [封面验收记录](docs/verification.md)
 
 ### 音乐封面解析
 
@@ -113,7 +125,7 @@
 
 ### 单文件批处理
 
-选中一个 MP4 和一张静态 PNG、JPG 或 JPEG，一起拖到 BAT。命令窗口会说明三种封面方式。输入 `1`、`2` 或 `3` 后回车，直接回车默认选 `1`。成品保存在 BAT 所在目录，同名时自动编号。Windows 自带的 PowerShell 会运行脚本内嵌的处理核心。 [W3F7-Video-Cover.bat](W3F7-Video-Cover.bat)
+选中一个 MP4 和一张静态 PNG、JPG 或 JPEG，一起拖到 BAT。在 `1/2/3` 中选择封面方式，直接回车选「仅内嵌封面」。选择 `1` 或 `3` 时，再选择 JPEG 或 PNG，直接回车选 JPEG。成品保存在 BAT 所在目录，同名时自动编号。Windows 自带的 PowerShell 会运行脚本内嵌的处理核心。 [W3F7-Video-Cover.bat](W3F7-Video-Cover.bat)
 
 ### 语音转录
 

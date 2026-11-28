@@ -2,6 +2,7 @@ import type { TranscriptionAPI } from './transcription'
 
 export type AssetKind = 'video' | 'cover'
 export type VideoCoverMode = 'embedded' | 'first-frame' | 'both'
+export type VideoCoverFormat = 'jpeg' | 'png'
 export type Page = 'home' | 'cover' | 'music' | 'transcription' | 'changelog' | 'engines' | 'models' | 'settings' | 'about'
 export type MusicFormat = 'flac' | 'mp3'
 export interface MusicCover {
@@ -114,7 +115,7 @@ export interface DesktopAPI {
   cancelFrame: (videoId: string) => Promise<void>
   useFrame: (id: string) => Promise<Asset>
   saveFrame: (id: string) => Promise<boolean>
-  exportCover: (video: string, cover: string, mode?: VideoCoverMode) => Promise<{ path: string }>
+  exportCover: (video: string, cover: string, mode?: VideoCoverMode, embeddedFormat?: VideoCoverFormat) => Promise<{ path: string }>
   pickMusic: () => Promise<MusicSelection | null>
   pickMusicLyric: (audio: string) => Promise<MusicSelection | null>
   dropMusic: (files: File[]) => Promise<MusicSelection>

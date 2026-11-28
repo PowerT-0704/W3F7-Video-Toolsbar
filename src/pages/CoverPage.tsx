@@ -3,7 +3,7 @@ import type { DragEvent } from 'react'
 import { AlertCircle, ArrowDownToLine, Check, CircleCheck, FileVideo, FolderOpen, ImageIcon, LoaderCircle, Maximize2, MonitorPlay, Upload, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Dialog } from 'radix-ui'
-import type { Asset, AssetKind, Preferences, VideoCoverMode, VideoDetails } from '../bridge'
+import type { Asset, AssetKind, Preferences, VideoCoverFormat, VideoCoverMode, VideoDetails } from '../bridge'
 import { api, errorText, type EngineStatus } from '../workspace'
 import { ActionButton } from '../ui/action-button'
 import { BlurFade } from '../ui/blur-fade'
@@ -29,6 +29,12 @@ interface CoverPageProps {
 }
 
 type Review<T> = { id: string; info: T } | { id: string; error: string }
+
+const coverModeHelp: Record<VideoCoverMode, string> = {
+  embedded: '写入 MP4 内嵌封面，保留原音视频编码。相册可能自行选帧',
+  'first-frame': '在片头加一帧封面并重编码主视频为 H.264，音轨同步后移，省略摄影机时码',
+  both: '在片头加一帧并另写入内嵌封面。主视频重编码为 H.264，音轨同步后移，省略摄影机时码',
+}
 
 function durationLabel(seconds: number) {
   const total = Math.round(seconds)
@@ -76,7 +82,8 @@ export function CoverPage({ active, engine, preferences, onChooseOutput, onOpenS
   const [frameBusy, setFrameBusy] = useState(false)
   const [progress, setProgress] = useState(0)
   const [coverMode, setCoverMode] = useState<VideoCoverMode>('embedded')
-  const [output, setOutput] = useState('')
+  const [embeddedFormat, setEmbeddedFormat] = useState<VideoCoverFormat>('jpeg')
+  const [output, setOutput] = useState<{ path: string; message: string }>()
   const [error, setError] = useState('')
   const selectingRef = useRef(false)
   const exportingRef = useRef(false)
@@ -152,7 +159,7 @@ export function CoverPage({ active, engine, preferences, onChooseOutput, onOpenS
           setCover(asset)
         }
       }
-      setOutput('')
+      setOutput(undefined)
     } catch (reason) {
       setError(errorText(reason))
     } finally {
@@ -205,12 +212,15 @@ export function CoverPage({ active, engine, preferences, onChooseOutput, onOpenS
     exportingRef.current = true
     setExporting(true)
     setProgress(0)
-    setOutput('')
+    setOutput(undefined)
     setError('')
     try {
-      const result = await api.exportCover(video.id, cover.id, coverMode)
+      const format = coverMode === 'first-frame' ? undefined : embeddedFormat
+      const result = await api.exportCover(video.id, cover.id, coverMode, format)
+      const message = coverMode === 'embedded' ? `${embeddedFormat.toUpperCase()} 封面已写入 MP4`
+        : coverMode === 'both' ? `已添加一帧并内嵌 ${embeddedFormat.toUpperCase()} 封面` : '已添加一帧封面'
       setProgress(100)
-      setOutput(result.path)
+      setOutput({ path: result.path, message })
     } catch (reason) {
       setError(errorText(reason))
     } finally {
@@ -372,9 +382,19 @@ export function CoverPage({ active, engine, preferences, onChooseOutput, onOpenS
                   <option value="both">内嵌并添加至第一帧</option>
                 </select>
                 <p id="video-cover-mode-help" className="text-muted-foreground text-xs">
-                  {coverMode === 'embedded' ? '写入 MP4 内嵌封面，保留原音视频编码' :
-                    '仅编码新增的封面帧，播放时会短暂出现。首帧副本不保留摄影机时码'}
+                  {coverModeHelp[coverMode]}
                 </p>
+                {coverMode !== 'first-frame' && (
+                  <>
+                    <label htmlFor="video-cover-format" className="text-muted-foreground mt-1 text-xs">内嵌格式</label>
+                    <select id="video-cover-format" className="border-input bg-background text-foreground w-full min-w-0 rounded-md border px-2 py-1.5 text-sm disabled:opacity-50"
+                      disabled={controlsBusy} value={embeddedFormat}
+                      onChange={(event) => setEmbeddedFormat(event.currentTarget.value as VideoCoverFormat)}>
+                      <option value="jpeg">JPEG（默认）</option>
+                      <option value="png">PNG</option>
+                    </select>
+                  </>
+                )}
               </CardContent>
               <CardFooter className="flex flex-col items-stretch gap-3">
                 <ActionButton shimmer="ready" disabled={!canExport} onClick={() => void exportCover()}>
@@ -388,10 +408,10 @@ export function CoverPage({ active, engine, preferences, onChooseOutput, onOpenS
                   </div>
                 )}
                 {output && (
-                  <BlurFade key={output} className="grid gap-2">
+                  <BlurFade key={output.path} className="grid gap-2">
                     <div className="min-w-0 text-sm" role="status">
-                      <p className="flex items-center gap-2"><Check className="result-check size-4" />封装完成</p>
-                      <p className="text-muted-foreground mt-1 truncate text-xs" title={output}>{output.split(/[\\/]/).at(-1)}</p>
+                      <p className="flex items-center gap-2"><Check className="result-check size-4" />{output.message}</p>
+                      <p className="text-muted-foreground mt-1 truncate text-xs" title={output.path}>{output.path.split(/[\\/]/).at(-1)}</p>
                     </div>
                     <Button variant="outline" onClick={() => void api.revealOutput()}><FolderOpen />在资源管理器中查看</Button>
                   </BlurFade>

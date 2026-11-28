@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict')
 const { spawnSync } = require('node:child_process')
-const { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = require('node:fs')
+const { createHash } = require('node:crypto')
+const { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { basename, join, resolve } = require('node:path')
 const { test } = require('node:test')
@@ -27,9 +28,9 @@ function probe(file, options = []) {
   return JSON.parse(result.stdout)
 }
 
-function exportCover(video, cover, outputDirectory, mode, failure) {
+function exportCover(video, cover, outputDirectory, mode, embeddedFormat, failure) {
   const result = command(systemPowerShell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', core, '-Json'], {
-    env: { ...process.env, W3F7_MEDIA_REQUEST: JSON.stringify({ operation: 'export', video, cover, outputDirectory, mode }) },
+    env: { ...process.env, W3F7_MEDIA_REQUEST: JSON.stringify({ operation: 'export', video, cover, outputDirectory, mode, embeddedFormat }) },
   })
   const events = result.stdout.trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line))
   const last = events.at(-1)
@@ -37,7 +38,7 @@ function exportCover(video, cover, outputDirectory, mode, failure) {
     assert.equal(result.status, 1, result.stderr)
     assert.equal(last.type, 'error')
     assert.match(last.message, failure)
-    assert.ok(!readdirSync(outputDirectory).some(name => name.includes('.partial.mp4')))
+    assert.ok(!readdirSync(outputDirectory).some(name => name.startsWith('.w3f7-')))
     return
   }
   assert.equal(result.status, 0, result.stdout + result.stderr)
@@ -50,6 +51,7 @@ const videoTrack = info => info.streams.find(stream => stream.codec_type === 'vi
 const attached = info => info.streams.filter(stream => stream.disposition.attached_pic)
 const readInfo = path => probe(path, ['-show_streams', '-show_chapters'])
 const timeOf = frame => Number(frame.best_effort_timestamp_time)
+const chapterTimes = timeline => timeline.map(({ start_time, end_time, tags }) => [start_time, end_time, tags.title])
 const streamHash = (path, stream) => ffmpeg('-i', path, '-map', '0:' + stream.index, '-c', 'copy', '-f', 'streamhash', '-hash', 'SHA256', '-').trim()
 
 function videoFrames(path, index) {
@@ -73,11 +75,6 @@ function subtitlePackets(path, index) {
     .filter(packet => Number(packet.size) > 2)
 }
 
-function picturePacketHashes(path, index) {
-  const data = ffmpeg('-i', path, '-map', '0:' + index, '-c:v', 'copy', '-bsf:v', 'filter_units=pass_types=1-5', '-f', 'framehash', '-')
-  return data.split(/\r?\n/).filter(line => /^\d+,/.test(line)).map(line => line.split(',')[5].trim())
-}
-
 function checkFrameSequence(source, output, coverAtSameSize) {
   const input = videoTrack(readInfo(source))
   const result = videoTrack(readInfo(output))
@@ -85,8 +82,7 @@ function checkFrameSequence(source, output, coverAtSameSize) {
   const resultFrames = videoFrames(output, result.index)
   assert.equal(resultFrames.length, sourceFrames.length + 1)
   assert.equal(result.codec_name, 'h264')
-  assert.equal(result.codec_tag_string, 'avc3')
-  assert.deepEqual(picturePacketHashes(output, result.index).slice(1), picturePacketHashes(source, input.index), 'original coded pictures are copied')
+  assert.equal(result.codec_tag_string, 'avc1')
   assert.equal(resultFrames[0].key_frame, 1)
   assert.equal(timeOf(resultFrames[0]), 0)
   const offset = timeOf(resultFrames[1])
@@ -96,7 +92,7 @@ function checkFrameSequence(source, output, coverAtSameSize) {
   }
   const size = result.width * result.height * 3
   const frames = framePixels(output, result.index, 2)
-  assert.ok(frames.subarray(size).equals(framePixels(source, input.index, 1)), 'second frame is the unchanged first source frame')
+  assert.ok(pixelDifference(frames.subarray(size), framePixels(source, input.index, 1)) < 8, 'second frame shows the first source picture after re-encoding')
   if (coverAtSameSize) {
     assert.ok(pixelDifference(frames.subarray(0, size), framePixels(coverAtSameSize, 0, 1)) < 8, 'first frame is the selected image')
   }
@@ -121,18 +117,46 @@ test('MP4 cover modes and interactive BAT share the Windows export core', { skip
   ffmpeg('-f', 'lavfi', '-i', 'color=c=red:s=90x160', '-frames:v', '1', '-update', '1', jpg)
   const original = readInfo(video)
 
-  await t.test('default embeds the original image and preserves audio, video, chapters and timecode', () => {
-    const result = exportCover(video, cover, directory)
+  await t.test('PNG embedding preserves the original image, media streams, chapters and timecode', () => {
+    const result = exportCover(video, cover, directory, 'embedded', 'png')
     assert.equal(basename(result), '横屏样片_cover.mp4')
     const info = readInfo(result)
     assert.equal(attached(info).length, 1)
+    assert.equal(attached(info)[0].codec_name, 'png')
     assert.equal(streamHash(result, attached(info)[0]).split('=').at(-1), streamHash(cover, { index: 0 }).split('=').at(-1))
     for (const kind of ['audio', 'video', 'subtitle']) {
       assert.equal(streamHash(result, info.streams.find(x => x.codec_type === kind)), streamHash(video, original.streams.find(x => x.codec_type === kind)))
     }
-    const chapterTimes = timeline => timeline.map(({ start_time, end_time, tags }) => [start_time, end_time, tags.title])
     assert.deepEqual(chapterTimes(info.chapters), chapterTimes(original.chapters))
     assert.ok(info.streams.some(x => x.codec_tag_string === 'tmcd' && x.tags.timecode === '01:00:00:00'))
+  })
+
+  await t.test('default JPEG embedding converts only the cover and blends transparency onto black', () => {
+    const transparent = join(directory, '透明封面.png')
+    ffmpeg('-f', 'lavfi', '-i', 'color=c=red@0.0:s=161x91,format=rgba,drawbox=x=24:y=20:w=100:h=50:color=blue@1.0:t=fill:replace=1',
+      '-frames:v', '1', '-update', '1', transparent)
+    const sourceHash = createHash('sha256').update(readFileSync(video)).digest('hex')
+    const result = exportCover(video, transparent, directory)
+    assert.equal(basename(result), '横屏样片_cover_jpeg.mp4')
+    const info = readInfo(result)
+    const pictures = attached(info)
+    assert.equal(pictures.length, 1)
+    assert.deepEqual([pictures[0].codec_name, pictures[0].profile, pictures[0].width, pictures[0].height],
+      ['mjpeg', 'Baseline', 161, 91])
+    const pixels = framePixels(result, pictures[0].index, 1)
+    assert.ok(pixels.subarray(0, 3).every(value => value < 10), 'transparent corner is black')
+    assert.ok(pixels[(45 * pictures[0].width + 64) * 3 + 2] > 220, 'opaque blue region is preserved')
+    for (const kind of ['audio', 'video', 'subtitle']) {
+      const originalTrack = original.streams.find(stream => stream.codec_type === kind)
+      assert.equal(streamHash(result, info.streams.find(stream => stream.codec_type === kind)), streamHash(video, originalTrack))
+    }
+    assert.deepEqual(videoFrames(result, videoTrack(info).index), videoFrames(video, videoTrack(original).index))
+    assert.ok(framePixels(result, videoTrack(info).index, 1).equals(framePixels(video, videoTrack(original).index, 1)))
+    assert.deepEqual(chapterTimes(info.chapters), chapterTimes(original.chapters))
+    assert.equal(info.streams.find(stream => stream.codec_tag_string === 'tmcd').tags.timecode, '01:00:00:00')
+    assert.equal(createHash('sha256').update(readFileSync(video)).digest('hex'), sourceHash)
+    const pngResult = exportCover(video, transparent, directory, 'embedded', 'png')
+    assert.equal(streamHash(pngResult, attached(readInfo(pngResult))[0]).split('=').at(-1), streamHash(transparent, { index: 0 }).split('=').at(-1))
   })
 
   await t.test('first-frame only inserts one frame and shifts audio, dialogue and chapters', () => {
@@ -167,7 +191,27 @@ test('MP4 cover modes and interactive BAT share the Windows export core', { skip
     }
   })
 
-  await t.test('a single frame and the original JPEG replace an old attachment in a silent rotated VFR clip', () => {
+  await t.test('combined mode attaches either format without changing the AVC video or shifted tracks', () => {
+    const first = join(directory, '横屏样片_firstframe.mp4')
+    const firstInfo = readInfo(first)
+    for (const [format, codec] of [['jpeg', 'mjpeg'], ['png', 'png']]) {
+      const result = exportCover(video, cover, directory, 'both', format)
+      const info = readInfo(result)
+      assert.equal(attached(info).length, 1)
+      const [picture] = attached(info)
+      assert.equal(picture.codec_name, codec)
+      if (format === 'jpeg') assert.equal(picture.profile, 'Baseline')
+      else assert.equal(streamHash(result, picture).split('=').at(-1), streamHash(cover, { index: 0 }).split('=').at(-1))
+      checkFrameSequence(video, result, cover)
+      for (const kind of ['video', 'audio', 'subtitle']) {
+        const track = info.streams.find(stream => stream.codec_type === kind && !stream.disposition.attached_pic)
+        assert.equal(streamHash(result, track), streamHash(first, firstInfo.streams.find(stream => stream.codec_type === kind)))
+      }
+      assert.deepEqual(chapterTimes(info.chapters), chapterTimes(firstInfo.chapters))
+    }
+  })
+
+  await t.test('combined mode replaces the old attachment and retains rotated VFR timing', () => {
     const unrotated = join(directory, '无声.mp4')
     const portrait = join(directory, '竖屏变帧率.mp4')
     ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=30:d=0.6', '-vf', 'select=not(eq(mod(n\\,3)\\,1))', '-fps_mode', 'passthrough', '-c:v', 'libx264', unrotated)
@@ -186,10 +230,43 @@ test('MP4 cover modes and interactive BAT share the Windows export core', { skip
     const pictures = attached(info)
     assert.equal(pictures.length, 1)
     assert.equal(pictures[0].codec_name, 'mjpeg')
-    assert.equal(streamHash(both, pictures[0]).split('=').at(-1), streamHash(jpg, { index: 0 }).split('=').at(-1))
+    assert.equal(pictures[0].profile, 'Baseline')
     checkFrameSequence(portrait, both, jpg)
     const first = exportCover(portrait, jpg, directory, 'first-frame')
     assert.equal(attached(readInfo(first)).length, 0)
+    checkFrameSequence(portrait, first, jpg)
+
+    const delayed = join(directory, '竖屏变帧率有起始偏移.mp4')
+    ffmpeg('-i', portrait, '-map', '0', '-c', 'copy', '-output_ts_offset', '1.25', delayed)
+    const sourceTrack = videoTrack(readInfo(delayed))
+    assert.ok(Number(sourceTrack.start_time) > 0)
+    const oriented = join(directory, '带 EXIF 旋转.jpg')
+    const plainJpeg = readFileSync(jpg)
+    const exif = Buffer.from('ffe1002245786966000049492a0008000000010012010300010000000600000000000000', 'hex')
+    writeFileSync(oriented, Buffer.concat([plainJpeg.subarray(0, 2), exif, plainJpeg.subarray(2)]))
+    const jpegResult = exportCover(delayed, oriented, directory, 'embedded', 'jpeg')
+    const jpegInfo = readInfo(jpegResult)
+    assert.equal(attached(jpegInfo).length, 1)
+    const [updatedCover] = attached(jpegInfo)
+    assert.deepEqual([updatedCover.width, updatedCover.height], [160, 90], 'JPEG applies the EXIF orientation')
+    const resultTrack = videoTrack(jpegInfo)
+    assert.deepEqual(resultTrack.side_data_list, sourceTrack.side_data_list)
+    assert.equal(resultTrack.avg_frame_rate, sourceTrack.avg_frame_rate)
+    assert.equal(streamHash(jpegResult, resultTrack), streamHash(delayed, sourceTrack))
+    assert.deepEqual(videoFrames(jpegResult, resultTrack.index), videoFrames(delayed, sourceTrack.index))
+    const pngResult = exportCover(delayed, oriented, directory, 'embedded', 'png')
+    const [converted] = attached(readInfo(pngResult))
+    assert.deepEqual([converted.codec_name, converted.width, converted.height], ['png', 160, 90])
+  })
+
+  await t.test('a remux failure cleans up the prepared JPEG and temporary MP4', () => {
+    const incompatible = join(directory, '无法复制的音轨.mp4')
+    ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=64x48:r=15:d=0.3', '-f', 'lavfi', '-i', 'sine=duration=0.3',
+      '-c:v', 'libx264', '-c:a', 'pcm_mulaw', '-f', 'mov', incompatible)
+    const originalBytes = readFileSync(incompatible)
+    exportCover(incompatible, cover, directory, 'embedded', 'jpeg', /封装失败/)
+    assert.ok(!existsSync(join(directory, '无法复制的音轨_cover_jpeg.mp4')))
+    assert.ok(readFileSync(incompatible).equals(originalBytes))
   })
 
   await t.test('incompatible sources and invalid modes can be retried with the default', () => {
@@ -198,18 +275,24 @@ test('MP4 cover modes and interactive BAT share the Windows export core', { skip
       '-x264-params', 'colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc', hdr)
     assert.equal(videoTrack(readInfo(hdr)).color_transfer, 'smpte2084')
     const before = readFileSync(hdr)
-    exportCover(hdr, cover, directory, 'first-frame', /HDR/)
-    exportCover(hdr, cover, directory, 'unsupported', /有效的封面方式/)
+    exportCover(hdr, cover, directory, 'first-frame', undefined, /HDR/)
+    exportCover(hdr, cover, directory, 'unsupported', undefined, /有效的封面方式/)
+    exportCover(hdr, cover, directory, 'embedded', 'unsupported', /JPEG 或 PNG/)
     const result = exportCover(hdr, cover, directory, 'embedded')
     assert.equal(attached(readInfo(result)).length, 1)
     assert.ok(readFileSync(hdr).equals(before))
-    assert.equal(basename(exportCover(hdr, cover, directory, 'embedded')), 'HDR_cover_2.mp4')
+    assert.equal(basename(exportCover(hdr, cover, directory, 'embedded')), 'HDR_cover_jpeg_2.mp4')
   })
 
-  await t.test('BAT displays the author and accepts all three menu choices', () => {
-    const batPath = join(directory, basename(batch))
+  await t.test('BAT displays three modes and prompts for format when embedding', () => {
+    const batchDirectory = join(directory, 'BAT 成品')
+    mkdirSync(batchDirectory)
+    const batPath = join(batchDirectory, basename(batch))
     copyFileSync(batch, batPath)
-    for (const [input, suffix] of [['\r\n', '_cover_2'], ['9\r\n2\r\n', '_firstframe_2'], ['3\r\n', '_cover_firstframe']]) {
+    for (const [input, suffix, codec] of [
+      ['\r\n\r\n', '_cover_jpeg', 'mjpeg'], ['1\r\n2\r\n', '_cover', 'png'], ['9\r\n2\r\n', '_firstframe'],
+      ['3\r\n\r\n', '_cover_firstframe', 'mjpeg'], ['3\r\n2\r\n', '_cover_firstframe_2', 'png'],
+    ]) {
       const result = command('cmd.exe', ['/d', '/s', '/c', '""' + batPath + '" "' + video + '" "' + cover + '""'], {
         windowsVerbatimArguments: true,
         input,
@@ -217,8 +300,12 @@ test('MP4 cover modes and interactive BAT share the Windows export core', { skip
       })
       assert.equal(result.status, 0, result.stdout + result.stderr)
       assert.match(result.stdout, /https:\/\/github\.com\/PowerT-0704/)
-      const info = readInfo(join(directory, '横屏样片' + suffix + '.mp4'))
-      assert.equal(attached(info).length, suffix.startsWith('_firstframe') ? 0 : 1)
+      assert.match(result.stdout, /\[1\/2\/3\]/)
+      assert.doesNotMatch(result.stdout, /\[[45]\]/)
+      assert.equal(/\[1\/2\]/.test(result.stdout), Boolean(codec))
+      const info = readInfo(join(batchDirectory, '横屏样片' + suffix + '.mp4'))
+      assert.deepEqual(attached(info).map(picture => picture.codec_name), codec ? [codec] : [])
+      assert.equal(videoTrack(info).codec_tag_string, 'avc1')
     }
   })
 })

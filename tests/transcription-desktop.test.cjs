@@ -69,6 +69,7 @@ test('isolated Electron opens the subtitle workflow and saves a Canvas subtitle 
   const packaged = Boolean(env.W3F7_CAPTION_EXE)
   const bootstrap = join(directory, 'launch.cjs')
   const input = join(directory, '双音轨 语音样片.mp4')
+  const cover = join(directory, '封面测试.png')
   const wav = join(directory, '合成语音.wav')
   const live = env.W3F7_CAPTION_DESKTOP_LIVE === '1'
   let child
@@ -163,6 +164,26 @@ test('isolated Electron opens the subtitle workflow and saves a Canvas subtitle 
     return true
   }, name)
   const page = (name) => run((selector, target) => document.querySelector(selector)?.dataset.page === target, active, name)
+  async function dropFiles(target, files) {
+    await call('DOM.enable')
+    await run(() => {
+      if (document.querySelector('#w3f7-test-file')) return
+      const input = document.createElement('input')
+      input.id = 'w3f7-test-file'
+      input.type = 'file'
+      input.multiple = true
+      input.hidden = true
+      document.body.append(input)
+    })
+    const dom = await call('DOM.getDocument')
+    const element = await call('DOM.querySelector', { nodeId: dom.root.nodeId, selector: '#w3f7-test-file' })
+    await call('DOM.setFileInputFiles', { nodeId: element.nodeId, files })
+    await run((selector) => {
+      const files = new DataTransfer()
+      for (const file of document.querySelector('#w3f7-test-file').files) files.items.add(file)
+      document.querySelector(selector).dispatchEvent(new DragEvent('drop', { dataTransfer: files, bubbles: true, cancelable: true }))
+    }, active + ' ' + target)
+  }
   const queueTasks = () => run(() => window.videoTools.transcription.tasks())
   const queueDialog = () => run(() => document.querySelector('[role="alertdialog"]')?.textContent)
   const closeSidebar = () => run((selector) => document.querySelector(selector + ' .page-layout')?.click(), active)
@@ -235,6 +256,49 @@ test('isolated Electron opens the subtitle workflow and saves a Canvas subtitle 
   assert.equal(await run(() => [...document.querySelectorAll('.home-description p')].length === 2 &&
     [...document.querySelectorAll('.home-description p')].every((item) => !item.textContent.trim().endsWith('。'))), true)
   assert.equal(await run(() => window.videoTools.settings().then((settings) => settings.outputDirectory)), directory, 'isolated profile was used')
+  ffmpeg('-f', 'lavfi', '-i', 'color=c=gold:size=160x90', '-frames:v', '1', '-update', '1', cover)
+  assert.equal(await nav('视频封面封装'), true)
+  await until(() => page('cover'), '打开封面工作台')
+  await dropFiles('[data-drop-zone="initial"]', [input, cover])
+  await until(() => run(() => document.querySelector('#video-cover-mode')?.value === 'embedded'
+    && document.querySelector('#video-cover-format')?.value === 'jpeg'), '默认仅内嵌 JPEG')
+  assert.deepEqual(await run(() => [...document.querySelectorAll('#video-cover-mode option')].map(option => option.value)),
+    ['embedded', 'first-frame', 'both'])
+  await until(() => click('封装封面'), '从桌面导出默认 JPEG 内嵌')
+  await until(() => run(() => document.body.textContent.includes('JPEG 封面已写入 MP4')), '界面确认 JPEG 封面写入')
+  const jpegOutput = join(directory, '双音轨 语音样片_cover_jpeg.mp4')
+  const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', jpegOutput], { encoding: 'utf8', windowsHide: true }))
+  const jpeg = probe.streams.find((stream) => stream.disposition.attached_pic)
+  assert.deepEqual([jpeg.codec_name, jpeg.profile, jpeg.width, jpeg.height], ['mjpeg', 'Baseline', 160, 90])
+  assert.equal(probe.streams.filter((stream) => stream.codec_type === 'audio').length, 2)
+  await screenshot('cover-jpeg-export')
+  const selectCoverSetting = (selector, value) => run((id, next) => {
+    const select = document.querySelector(id)
+    if (!select || select.disabled) return false
+    select.value = next
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    return select.value === next
+  }, selector, value)
+  assert.equal(await selectCoverSetting('#video-cover-format', 'png'), true)
+  assert.equal(await selectCoverSetting('#video-cover-mode', 'first-frame'), true)
+  await until(() => run(() => !document.querySelector('#video-cover-format')), '仅首帧时隐藏内嵌格式')
+  await until(() => click('封装封面'), '从桌面导出仅首帧')
+  const albumOutput = join(directory, '双音轨 语音样片_firstframe.mp4')
+  await until(() => run(() => document.body.textContent.includes('已添加一帧封面')), '等待首帧成品')
+  const album = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', albumOutput], { encoding: 'utf8', windowsHide: true }))
+  assert.equal(album.streams.find(stream => stream.codec_type === 'video').codec_tag_string, 'avc1')
+  assert.equal(Number(album.streams.find(stream => stream.codec_type === 'video').nb_frames),
+    Number(probe.streams.find(stream => stream.codec_type === 'video' && !stream.disposition.attached_pic).nb_frames) + 1)
+  assert.equal(album.streams.filter(stream => stream.codec_type === 'audio').length, 2)
+  assert.equal(album.streams.some(stream => stream.disposition.attached_pic), false)
+  assert.equal(await selectCoverSetting('#video-cover-mode', 'both'), true)
+  await until(() => run(() => document.querySelector('#video-cover-format')?.value === 'png'), '恢复此前选择的 PNG 格式')
+  await until(() => click('封装封面'), '从桌面导出首帧加 PNG')
+  await until(() => run(() => document.body.textContent.includes('已添加一帧并内嵌 PNG 封面')), '等待首帧加 PNG 成品')
+  const bothOutput = join(directory, '双音轨 语音样片_cover_firstframe.mp4')
+  const both = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', bothOutput], { encoding: 'utf8', windowsHide: true }))
+  assert.equal(both.streams.find(stream => stream.codec_type === 'video' && !stream.disposition.attached_pic).codec_tag_string, 'avc1')
+  assert.equal(both.streams.find(stream => stream.disposition.attached_pic).codec_name, 'png')
   const initial = await run(() => window.videoTools.transcription.settings())
   assert.equal(initial.llm.model, 'deepseek-flash')
   assert.equal(initial.llm.hasKey, false)
@@ -346,22 +410,7 @@ test('isolated Electron opens the subtitle workflow and saves a Canvas subtitle 
   await until(() => clickDialog('保存预设'), '尝试保存同名预设')
   await until(() => clickDialog('确认覆盖'), '明确确认覆盖')
   await until(() => run(() => window.videoTools.transcription.listPresets().then((items) => items[0]?.options.split === 'rules')), '预设已覆盖')
-  await call('DOM.enable')
-  await run(() => {
-    const input = document.createElement('input')
-    input.id = 'w3f7-test-file'
-    input.type = 'file'
-    input.multiple = true
-    document.body.append(input)
-  })
-  const dom = await call('DOM.getDocument')
-  const element = await call('DOM.querySelector', { nodeId: dom.root.nodeId, selector: '#w3f7-test-file' })
-  await call('DOM.setFileInputFiles', { nodeId: element.nodeId, files: live ? [input] : [input, wav] })
-  await run((selector) => {
-    const files = new DataTransfer()
-    for (const file of document.querySelector('#w3f7-test-file').files) files.items.add(file)
-    document.querySelector(selector + ' .caption-drop').dispatchEvent(new DragEvent('drop', { dataTransfer: files, bubbles: true, cancelable: true }))
-  }, active)
+  await dropFiles('.caption-drop', live ? [input] : [input, wav])
   await until(() => run((selector) => document.querySelector(selector + ' .caption-assets')?.textContent.includes('双音轨'), active), '导入双音轨样本')
   assert.equal(await change('音轨', '2'), true)
   if (!live) assert.equal(await change('识别引擎', 'whisper-api'), true)

@@ -21,8 +21,9 @@ function Send-Event($EventData) {
         Write-Host $EventData.message -ForegroundColor Red
     } elseif ($EventData.type -eq 'result') {
         Write-Host ('封装完成：' + $EventData.path) -ForegroundColor Green
+        if ($EventData.coverFormat) { Write-Host ('  ' + $EventData.coverFormat.ToUpperInvariant() + ' 封面已写入 MP4。') }
     } elseif ($EventData.type -eq 'progress' -and $EventData.percent -eq 0) {
-        if ($EventData.firstFrame) { Write-Host '正在插入封面帧并复制原视频，请稍候…' }
+        if ($EventData.firstFrame) { Write-Host '正在插入一帧封面并重新编码为 H.264，请稍候…' }
         else { Write-Host '正在复制原始媒体轨并写入封面…' }
     }
 }
@@ -124,6 +125,32 @@ function Confirm-Cover([string]$File) {
     $null = Invoke-MediaTool $script:ffmpeg @('-v','error','-xerror','-nostdin','-f','image2','-pattern_type','none',
         '-protocol_whitelist','file','-i',$File,'-frames:v','1','-f','null','-')
     return $track
+}
+
+function Write-EmbeddedJpeg([string]$Cover, [string]$Jpeg) {
+    $null = Invoke-MediaTool $script:ffmpeg @('-v','error','-xerror','-nostdin','-n','-f','image2','-pattern_type','none',
+        '-protocol_whitelist','file','-i',$Cover,'-vf','scale=iw:ih:out_range=pc:alphablend=uniform_color',
+        '-frames:v','1','-pix_fmt','yuvj420p','-c:v','mjpeg','-q:v','3','-map_metadata','-1','-update','1',$Jpeg)
+    $image = Confirm-Cover $Jpeg
+    if ($image.profile -ne 'Baseline' -or $image.pix_fmt -ne 'yuvj420p') {
+        throw '无法生成基线 JPEG 封面。'
+    }
+    return $image
+}
+
+function Write-EmbeddedPng([string]$Cover, [string]$Png) {
+    $null = Invoke-MediaTool $script:ffmpeg @('-v','error','-xerror','-nostdin','-n','-f','image2','-pattern_type','none',
+        '-protocol_whitelist','file','-i',$Cover,'-frames:v','1','-pix_fmt','rgb24','-c:v','png','-map_metadata','-1','-update','1',$Png)
+    return Confirm-Cover $Png
+}
+
+function Read-FileSha256([string]$File) {
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [IO.File]::OpenRead($File)
+        try { return [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-','') }
+        finally { $stream.Dispose() }
+    } finally { $hash.Dispose() }
 }
 
 function Assert-Timecodes($SourceMedia, $ResultMedia) {
@@ -312,6 +339,32 @@ function Assert-FirstFrame([string]$Video, $SourceTrack, $ResultTrack, [double]$
     }
 }
 
+function Send-CoverProgress([string]$Line, [double]$Duration, [int]$Start = 0, [int]$Span = 98) {
+    if ($Duration -gt 0 -and $Line -match '^out_time_us=(\d+)$') {
+        $percent = $Start + [Math]::Min($Span, [Math]::Round(([double]$Matches[1] / 1000000 / $Duration) * $Span))
+        if ($percent -gt 0) { Send-Event @{ type = 'progress'; percent = $percent } }
+    }
+}
+
+function Write-AlbumCoverVideo([string]$InputFile, [string]$OutputFile, [int]$TimeScale, [double]$Duration, [string]$Picture) {
+    $media = Read-Video $InputFile
+    $track = @(Get-VideoTracks $media)[0]
+    $options = @('-v','error','-nostdin','-n','-xerror','-progress','pipe:1','-nostats','-copyts','-noautorotate',
+        '-format_whitelist','mov','-protocol_whitelist','file','-i',$InputFile)
+    if ($Picture) {
+        $options += @('-f','image2','-pattern_type','none','-protocol_whitelist','file','-i',$Picture)
+    }
+    foreach ($stream in ($media.streams | Where-Object { $_.codec_type -in @('video','audio','subtitle') })) {
+        $options += @('-map', ('0:' + $stream.index))
+    }
+    if ($Picture) { $options += @('-map','1:v:0','-c:v:1','copy','-disposition:v:1','attached_pic') }
+    $options += @('-map_metadata','0','-map_chapters','0','-c:v:0','libx264','-preset:v:0','veryfast','-crf:v:0','18','-c:a','copy','-c:s','copy',
+        '-pix_fmt:v:0',$track.pix_fmt,'-tag:v:0','avc1','-fps_mode:v:0','passthrough','-enc_time_base:v:0','demux',
+        '-video_track_timescale',"$TimeScale",'-movie_timescale','1000000','-avoid_negative_ts','disabled',
+        '-write_tmcd','0','-movflags','+faststart','-f','mp4',$OutputFile)
+    $null = Invoke-MediaTool $script:ffmpeg $options { param($Line) Send-CoverProgress $Line $Duration 10 88 }
+}
+
 function Select-CoverMode {
     Write-Host ''
     Write-Host '============================================================' -ForegroundColor DarkCyan
@@ -322,25 +375,37 @@ function Select-CoverMode {
     Write-Host '  GitHub  https://github.com/PowerT-0704'
     Write-Host ''
     Write-Host '  [1] 仅内嵌封面（默认）' -ForegroundColor Cyan
-    Write-Host '      保留原音视频编码，生成 原名_cover.mp4'
+    Write-Host '      保留原音视频编码，内嵌 JPEG 或 PNG'
     Write-Host '  [2] 仅添加至第一帧' -ForegroundColor Cyan
     Write-Host '      在开头插入一帧封面，生成 原名_firstframe.mp4'
     Write-Host '  [3] 内嵌并添加至第一帧' -ForegroundColor Cyan
     Write-Host '      同时写入内嵌图与首帧，生成 原名_cover_firstframe.mp4'
     Write-Host ''
-    Write-Host '  选项 2、3 仅编码新增封面帧，播放时会短暂出现。'
-    Write-Host '  首帧副本不保留摄影机时码。相册和平台是否取首帧由其决定。'
+    Write-Host '  选项 2、3 插入一帧封面并重编码主视频为 H.264，音轨按原编码复制。'
+    Write-Host '  首帧副本不保留摄影机时码。相册和发布平台分别取图。'
     Write-Host '  成品保存在 BAT 所在目录，同名会自动编号。'
     Write-Host '------------------------------------------------------------' -ForegroundColor DarkCyan
     while ($true) {
         Write-Host '  请选择 [1/2/3]，直接回车选 1  ' -NoNewline
-        $choice = ([string][Console]::ReadLine()).Trim()
-        switch ($choice) {
+        switch (([string][Console]::ReadLine()).Trim()) {
             '' { return 'embedded' }
             '1' { return 'embedded' }
             '2' { return 'first-frame' }
             '3' { return 'both' }
             default { Write-Host '  请输入 1、2 或 3。' -ForegroundColor Yellow }
+        }
+    }
+}
+
+function Select-CoverFormat {
+    Write-Host '  内嵌格式  [1] JPEG（默认）  [2] PNG' -ForegroundColor Cyan
+    while ($true) {
+        Write-Host '  请选择 [1/2]，直接回车选 JPEG  ' -NoNewline
+        switch (([string][Console]::ReadLine()).Trim()) {
+            '' { return 'jpeg' }
+            '1' { return 'jpeg' }
+            '2' { return 'png' }
+            default { Write-Host '  请输入 1 或 2。' -ForegroundColor Yellow }
         }
     }
 }
@@ -420,12 +485,14 @@ function Get-FirstFramePlan([string]$Video, $Source, $Kept) {
     }
 }
 
-function Export-Cover([string]$Video, [string]$Cover, [string]$Directory, [string]$Mode) {
+function Export-Cover([string]$Video, [string]$Cover, [string]$Directory, [string]$Mode, [string]$EmbeddedFormat) {
     if (-not $Mode) { $Mode = 'embedded' }
     if ($Mode -cnotin @('embedded', 'first-frame', 'both')) { throw '请选择有效的封面方式。' }
+    if (-not $EmbeddedFormat) { $EmbeddedFormat = 'jpeg' }
+    if ($EmbeddedFormat -cnotin @('jpeg','png')) { throw '请选择 JPEG 或 PNG 内嵌格式。' }
     $embedded = $Mode -ne 'first-frame'
     $suffix = switch ($Mode) {
-        'embedded' { '_cover' }
+        'embedded' { if ($EmbeddedFormat -eq 'jpeg') { '_cover_jpeg' } else { '_cover' } }
         'first-frame' { '_firstframe' }
         'both' { '_cover_firstframe' }
     }
@@ -444,56 +511,67 @@ function Export-Cover([string]$Video, [string]$Cover, [string]$Directory, [strin
     $first = if ($Mode -ne 'embedded') { Get-FirstFramePlan $Video $source $kept }
     $duration = (Get-Seconds $source) + $first.lead
     $temporary = Join-Path $Directory ('.w3f7-' + [guid]::NewGuid().ToString('N') + '.partial.mp4')
+    $muxTarget = if ($first) { $temporary + '.avc3.mp4' } else { $temporary }
+    $muxProgress = if ($first) { 10 } else { 98 }
     $segment = $temporary + '.cover.mp4'
     $concat = $temporary + '.ffconcat'
     $chapterFile = $temporary + '.ffmetadata'
+    $pictureTemp = if ($embedded) {
+        if ($EmbeddedFormat -eq 'jpeg') { $temporary + '.jpg' }
+        elseif ($image.codec_name -ne 'png') { $temporary + '.png' }
+    }
+    $picture = if ($embedded) { if ($pictureTemp) { $pictureTemp } else { $Cover } }
     $videoInput = @('-format_whitelist','mov','-protocol_whitelist','file','-i',$Video)
-    $coverInput = @('-f','image2','-pattern_type','none','-protocol_whitelist','file','-i',$Cover)
     $options = @('-v','error','-nostdin','-n','-xerror','-progress','pipe:1','-nostats')
     $metadataInput = '0'
     if ($first) {
         $options += @('-copyts','-start_at_zero','-f','concat','-safe','0','-format_whitelist','concat,mov',
-            '-protocol_whitelist','file','-i',$concat) + $coverInput + @('-itsoffset',$first.offset) + $videoInput
-        $metadataInput = '2'
-    } else { $options += $videoInput + $coverInput }
+            '-protocol_whitelist','file','-i',$concat) + @('-itsoffset',$first.offset) + $videoInput
+        $metadataInput = '1'
+    } else {
+        $options += @('-copyts','-avoid_negative_ts','disabled') + $videoInput +
+            @('-f','image2','-pattern_type','none','-protocol_whitelist','file','-i',$picture)
+    }
     $chapterInput = $metadataInput
     if ($first -and @($source.chapters).Count) {
         $options += @('-f','ffmetadata','-protocol_whitelist','file','-i',$chapterFile)
-        $chapterInput = '3'
+        $chapterInput = '2'
     }
     foreach ($track in $kept) {
         if (-not $first) { $options += @('-map', ('0:' + $track.index)) }
         elseif ($track.codec_type -eq 'video') { $options += @('-map','0:v:0') }
-        else { $options += @('-map',('2:' + $track.index)) }
+        else { $options += @('-map',('1:' + $track.index)) }
     }
-    if ($embedded) { $options += @('-map','1:v:0',"-disposition:v:$coverIndex",'attached_pic') }
+    if (-not $first) { $options += @('-map','1:v:0',"-disposition:v:$coverIndex",'attached_pic') }
     $options += @('-map_metadata',$metadataInput,'-map_chapters',$chapterInput,'-c','copy')
     if ($first) {
-        # avc3 carries each segment's H.264 parameter sets. Order the new packet
-        # before the source GOP even when the original first decode time is negative.
+        # The temporary avc3 track carries both sets of parameters for FFmpeg to decode.
+        # Order the cover packet before the source GOP even with negative decode time.
         $options += @('-tag:v:0','avc3','-bsf:v:0',"setts=pts=PTS:dts='if(eq(N,0),min(PTS,NEXT_DTS-DURATION),DTS)':duration=DURATION",
             '-video_track_timescale',"$($first.timeScale)",'-movie_timescale','1000000','-avoid_negative_ts','disabled',
             '-metadata','timecode=','-metadata:s:v:0','timecode=','-write_tmcd','0') + $first.audioFilters
     } else { $options += @('-write_tmcd',[string][int]($timecodes.Count -gt 0)) }
-    $options += @('-movflags','+faststart','-f','mp4',$temporary)
+    $options += @('-movflags','+faststart','-f','mp4',$muxTarget)
 
     Send-Event @{ type = 'progress'; percent = 0; firstFrame = [bool]$first }
     try {
         try {
+            if ($pictureTemp) {
+                $image = if ($EmbeddedFormat -eq 'jpeg') { Write-EmbeddedJpeg $Cover $pictureTemp }
+                else { Write-EmbeddedPng $Cover $pictureTemp }
+            }
             if ($first) {
                 Write-CoverSegment $Cover $segment $first.track $first.timeScale $first.frameTicks $first.rotation
                 $list = @('ffconcat version 1.0','stream',"exact_stream_id $($first.trackId)",
                     ('file ' + (Format-ConcatPath $segment)), "duration $($first.offset)", ('file ' + (Format-ConcatPath $Video)))
                 [IO.File]::WriteAllLines($concat, [string[]]$list, [Text.UTF8Encoding]::new($false))
-                if ($chapterInput -eq '3') { Write-FirstFrameChapters $chapterFile $source.chapters $first.shift $first.lead }
+                if ($chapterInput -eq '2') { Write-FirstFrameChapters $chapterFile $source.chapters $first.shift $first.lead }
             }
             $null = Invoke-MediaTool $script:ffmpeg $options {
                 param($ProgressLine)
-                if ($duration -gt 0 -and $ProgressLine -match '^out_time_us=(\d+)$') {
-                    $percent = [math]::Min(98, [math]::Round(([double]$Matches[1] / 1000000 / $duration) * 100))
-                    if ($percent -gt 0) { Send-Event @{ type = 'progress'; percent = $percent } }
-                }
+                Send-CoverProgress $ProgressLine $duration 0 $muxProgress
             }
+            if ($first) { Write-AlbumCoverVideo $muxTarget $temporary $first.timeScale $duration $picture }
         } catch {
             $dataTags = @($kept | Where-Object codec_type -eq 'data' | ForEach-Object { $_.codec_tag_string })
             $context = if ($dataTags.Count) { "原文件包含数据轨 $($dataTags -join ', ')。" }
@@ -512,9 +590,39 @@ function Export-Cover([string]$Video, [string]$Cover, [string]$Directory, [strin
             $actual.Count -ne $kept.Count -or [Math]::Abs((Get-Seconds $result) - $duration) -gt 0.05) {
             throw '成品校验失败。媒体轨、封面或时长与预期不符。'
         }
+        if ($embedded) {
+            $expectedHash = Read-FileSha256 $picture
+            $pictureHash = (Invoke-MediaTool $script:ffmpeg @('-v','error','-nostdin','-format_whitelist','mov',
+                '-protocol_whitelist','file','-i',$temporary,'-map',('0:' + $pictures[0].index),'-c','copy',
+                '-frames:v','1','-f','hash','-hash','sha256','-')).Trim()
+            if (($EmbeddedFormat -eq 'jpeg' -and $pictures[0].profile -ne 'Baseline') -or $pictureHash -ne ('SHA256=' + $expectedHash)) {
+                throw '成品校验失败。MP4 内嵌封面与写入图像不符。'
+            }
+        }
         for ($index = 0; $index -lt $kept.Count; $index++) {
             if ($actual[$index].codec_type -ne $kept[$index].codec_type -or $actual[$index].codec_name -ne $kept[$index].codec_name) {
                 throw ('成品媒体轨与源视频不符。轨号 ' + $kept[$index].index)
+            }
+            if (-not $first -and $kept[$index].codec_type -eq 'video') {
+                foreach ($field in @('codec_tag_string','width','height','sample_aspect_ratio','r_frame_rate','avg_frame_rate','nb_frames')) {
+                    $sourceValue = $kept[$index].$field
+                    if ($sourceValue -and $sourceValue -notin @('N/A','0/0') -and $actual[$index].$field -ne $sourceValue) {
+                        throw ('成品校验失败。视频轨的编码或画面参数发生变化。轨号 ' + $kept[$index].index)
+                    }
+                }
+                $originalMatrix = ($kept[$index].side_data_list | Where-Object side_data_type -eq 'Display Matrix').displaymatrix
+                $outputMatrix = ($actual[$index].side_data_list | Where-Object side_data_type -eq 'Display Matrix').displaymatrix
+                if ($originalMatrix -ne $outputMatrix) { throw '成品校验失败。视频显示方向发生变化。' }
+            }
+            if (-not $first -and $kept[$index].codec_type -in @('video','audio')) {
+                foreach ($field in @('start_time','duration')) {
+                    $before = $kept[$index].$field
+                    $after = $actual[$index].$field
+                    if ($before -and $before -ne 'N/A' -and
+                        (-not $after -or $after -eq 'N/A' -or [math]::Abs([double]$before - [double]$after) -gt 0.002)) {
+                        throw ('成品校验失败。音视频轨的时间发生变化。轨号 ' + $kept[$index].index)
+                    }
+                }
             }
             if ($first -and $kept[$index].codec_type -eq 'audio') {
                 $audioOpening = @(Read-OpeningFrames $temporary $actual[$index].index)
@@ -527,6 +635,7 @@ function Export-Cover([string]$Video, [string]$Cover, [string]$Directory, [strin
         if ($first) {
             if ($result.streams | Where-Object codec_tag_string -eq 'tmcd') { throw '成品校验失败。检测到旧时间码轨。' }
             $resultTrack = @(Get-VideoTracks $result)[0]
+            if ($resultTrack.codec_tag_string -ne 'avc1') { throw '成品校验失败。首帧模式需要 H.264 avc1。' }
             if ($resultTrack.width -ne $first.track.width -or $resultTrack.height -ne $first.track.height -or
                 (Get-CoverRotation $resultTrack) -ne $first.rotation) {
                 throw '成品校验失败。视频尺寸或显示方向与原视频不符。'
@@ -535,9 +644,11 @@ function Export-Cover([string]$Video, [string]$Cover, [string]$Directory, [strin
         } else { Assert-Timecodes $source $result }
         Assert-Chapters $source $result $first.shift $first.lead
         $path = Publish-File $temporary $Directory ([IO.Path]::GetFileNameWithoutExtension($Video)) $suffix
-        Send-Event @{ type = 'result'; path = $path }
+        $event = @{ type = 'result'; path = $path }
+        if ($embedded) { $event.coverFormat = $EmbeddedFormat }
+        Send-Event $event
     } finally {
-        foreach ($file in @($temporary, $segment, $concat, $chapterFile)) {
+        foreach ($file in @($temporary, $muxTarget, $segment, $concat, $chapterFile, $pictureTemp)) {
             if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) }
         }
     }
@@ -595,7 +706,8 @@ try {
                 Assert-Leaf $request.cover
                 Select-CoverMode
             }
-            Export-Cover $request.video $request.cover $OutputDirectory $mode
+            $format = if ($Json) { $request.embeddedFormat } elseif ($mode -ne 'first-frame') { Select-CoverFormat }
+            Export-Cover $request.video $request.cover $OutputDirectory $mode $format
         }
         default { throw '未知媒体操作。' }
     }
