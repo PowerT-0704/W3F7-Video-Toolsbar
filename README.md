@@ -14,7 +14,7 @@
 
 [📦 Windows x64 安装版](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.3/W3F7-Video-Toolsbar-1.3.3-Setup-x64.exe) · [🗜️ 便携版 ZIP](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.3/W3F7-Video-Toolsbar-1.3.3-win-x64.zip) · [⚡ 单文件 BAT](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.3/W3F7-Video-Cover.bat) · [🔐 SHA-256 校验清单](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.3/SHA256SUMS-v1.3.3.txt) · [发布说明](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/tag/v1.3.3)
 
-[功能速览](#功能速览) · [界面预览](#界面预览) · [功能展示](#功能展示) · [快速开始](#快速开始) · [开发路线图](ROADMAP.md) · [历史验收记录](docs/verification.md)
+[🌐 项目官网](https://w3f7.cn/video-toolsbox/) · [功能速览](#功能速览) · [界面预览](#界面预览) · [功能展示](#功能展示) · [快速开始](#快速开始) · [开发路线图](ROADMAP.md) · [历史验收记录](docs/verification.md)
 
 </div>
 
