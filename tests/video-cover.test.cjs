@@ -57,9 +57,12 @@ function streamHash(path, stream) {
   // FFmpeg 9.1 adds container metadata in comment lines. Compare the one mapped payload.
   const rows = output.trim().split(/\r?\n/).filter(line => !line.startsWith('#'))
   assert.equal(rows.length, 1, output)
-  const match = /^0,\s*(?:[a-z],\s*SHA256=|\d+,\s*)([a-f0-9]{64})$/i.exec(rows[0])
+  // For rotated video keep the optional side-data checksums in the comparison too.
+  const [payload, ...sideData] = rows[0].split(/,\s*(?=S=)/)
+  const match = /^0,\s*(?:[a-z],\s*SHA256=|\d+,\s*)([a-f0-9]{64})$/i.exec(payload)
   assert.ok(match, output)
-  return match[1].toLowerCase()
+  for (const entry of sideData) assert.match(entry, /^S=\d+(?:,\s*\d+,\s*[a-f0-9]{64})+$/i)
+  return [match[1], ...sideData].join(',').replace(/\s/g, '').toLowerCase()
 }
 
 function videoFrames(path, index) {
