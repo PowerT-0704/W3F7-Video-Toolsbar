@@ -52,7 +52,15 @@ const attached = info => info.streams.filter(stream => stream.disposition.attach
 const readInfo = path => probe(path, ['-show_streams', '-show_chapters'])
 const timeOf = frame => Number(frame.best_effort_timestamp_time)
 const chapterTimes = timeline => timeline.map(({ start_time, end_time, tags }) => [start_time, end_time, tags.title])
-const streamHash = (path, stream) => ffmpeg('-i', path, '-map', '0:' + stream.index, '-c', 'copy', '-f', 'streamhash', '-hash', 'SHA256', '-').trim()
+function streamHash(path, stream) {
+  const output = ffmpeg('-i', path, '-map', '0:' + stream.index, '-c', 'copy', '-f', 'streamhash', '-hash', 'SHA256', '-')
+  // FFmpeg 9.1 adds container metadata in comment lines. Compare the one mapped payload.
+  const rows = output.trim().split(/\r?\n/).filter(line => !line.startsWith('#'))
+  assert.equal(rows.length, 1, output)
+  const match = /^0,\s*(?:[a-z],\s*SHA256=|\d+,\s*)([a-f0-9]{64})$/i.exec(rows[0])
+  assert.ok(match, output)
+  return match[1].toLowerCase()
+}
 
 function videoFrames(path, index) {
   return probe(path, ['-select_streams', String(index), '-show_frames', '-show_entries', 'frame=key_frame,best_effort_timestamp_time']).frames
@@ -123,7 +131,7 @@ test('MP4 cover modes and interactive BAT share the Windows export core', { skip
     const info = readInfo(result)
     assert.equal(attached(info).length, 1)
     assert.equal(attached(info)[0].codec_name, 'png')
-    assert.equal(streamHash(result, attached(info)[0]).split('=').at(-1), streamHash(cover, { index: 0 }).split('=').at(-1))
+    assert.equal(streamHash(result, attached(info)[0]), streamHash(cover, { index: 0 }))
     for (const kind of ['audio', 'video', 'subtitle']) {
       assert.equal(streamHash(result, info.streams.find(x => x.codec_type === kind)), streamHash(video, original.streams.find(x => x.codec_type === kind)))
     }
@@ -156,7 +164,7 @@ test('MP4 cover modes and interactive BAT share the Windows export core', { skip
     assert.equal(info.streams.find(stream => stream.codec_tag_string === 'tmcd').tags.timecode, '01:00:00:00')
     assert.equal(createHash('sha256').update(readFileSync(video)).digest('hex'), sourceHash)
     const pngResult = exportCover(video, transparent, directory, 'embedded', 'png')
-    assert.equal(streamHash(pngResult, attached(readInfo(pngResult))[0]).split('=').at(-1), streamHash(transparent, { index: 0 }).split('=').at(-1))
+    assert.equal(streamHash(pngResult, attached(readInfo(pngResult))[0]), streamHash(transparent, { index: 0 }))
   })
 
   await t.test('first-frame only inserts one frame and shifts audio, dialogue and chapters', () => {
@@ -201,7 +209,7 @@ test('MP4 cover modes and interactive BAT share the Windows export core', { skip
       const [picture] = attached(info)
       assert.equal(picture.codec_name, codec)
       if (format === 'jpeg') assert.equal(picture.profile, 'Baseline')
-      else assert.equal(streamHash(result, picture).split('=').at(-1), streamHash(cover, { index: 0 }).split('=').at(-1))
+      else assert.equal(streamHash(result, picture), streamHash(cover, { index: 0 }))
       checkFrameSequence(video, result, cover)
       for (const kind of ['video', 'audio', 'subtitle']) {
         const track = info.streams.find(stream => stream.codec_type === kind && !stream.disposition.attached_pic)

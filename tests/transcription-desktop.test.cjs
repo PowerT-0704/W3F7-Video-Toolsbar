@@ -669,12 +669,27 @@ test('isolated Electron opens the subtitle workflow and saves a Canvas subtitle 
   })
   assert.equal(await click(live ? '开始处理' : '添加 2 项任务'), true)
   await until(() => run(() => document.querySelector('.caption-progress-shine')?.getClientRects().length > 0), '实际进度与流光')
-  assert.equal(await run(() => {
+  const queueSize = await run(() => {
     const list = document.querySelector('.caption-queue')
     const row = list?.querySelector('li')
-    return row && list.clientHeight >= row.offsetHeight
-  }), true, '宽窗有素材时队列仍显示至少一整行')
+    return { width: innerWidth, height: innerHeight, list: list?.clientHeight, row: row?.offsetHeight }
+  })
+  assert.ok(queueSize.row > 0 && queueSize.list >= queueSize.row, '宽窗有素材时队列仍显示至少一整行 ' + JSON.stringify(queueSize))
   await screenshot('task-settings-progress')
+  for (const width of [1150, 1024, 821]) {
+    await call('Emulation.setDeviceMetricsOverride', { width, height: 610, deviceScaleFactor: 1, mobile: false })
+    const geometry = await run(() => {
+      const list = document.querySelector('.caption-queue')
+      const row = list.querySelector('li')
+      const card = document.querySelector('.caption-queue-card').getBoundingClientRect()
+      const progress = document.querySelector('.caption-queue-progress').getBoundingClientRect()
+      return { width: innerWidth, height: list.clientHeight, row: row.offsetHeight,
+        gap: progress.top - list.getBoundingClientRect().bottom, bottom: card.bottom - progress.bottom }
+    })
+    assert.ok(geometry.width === width && geometry.row > 0 && geometry.height >= geometry.row && geometry.gap >= 0 && geometry.bottom >= 0,
+      '短窗口完整显示一行任务及进度 ' + JSON.stringify(geometry))
+  }
+  await call('Emulation.clearDeviceMetricsOverride')
   assert.equal(await nav('模型与 API'), true)
   await until(() => run(() => window.videoTools.transcription.tasks().then((tasks) => tasks[0]?.state === 'review' || tasks[0]?.state === 'failed')),
     live ? '真实必剪任务转录与断句' : '模拟上传与字幕校对', 40_000)

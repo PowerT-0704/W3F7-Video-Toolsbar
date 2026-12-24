@@ -394,6 +394,13 @@
 .caption-line-number { display: flex; align-items: center; gap: .25rem; font-variant-numeric: tabular-nums; }
 .caption-jump { padding: .14rem .24rem; color: var(--muted-foreground); font-size: .75rem; cursor: pointer; }
 
+/* Reserve one task below wrapping actions, without sizing the card to the whole queue. */
+@media (width > 820px) {
+  .caption-workbench:has(.caption-queue) { grid-template-rows: auto minmax(min-content, 1fr); }
+  .caption-queue-card:has(.caption-queue) > [data-slot=card-content] { min-height: min-content; }
+  .caption-queue { contain: size; min-height: 3.5rem; }
+}
+
 @media (max-width: 820px) {
   .caption-workbench {
     grid-template-columns: minmax(0, 1fr);
