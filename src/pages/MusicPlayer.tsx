@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { Pause, Play, Volume2, VolumeX } from 'lucide-react'
 import type { MusicInfo } from '../bridge'
 import { useMotionEnabled } from '../ui/motion-policy'
@@ -16,6 +16,7 @@ export function MusicPlayer({ audio, active, lyric, lyricControls }: {
   audio: MusicInfo; active: boolean; lyric?: string; lyricControls: ReactNode
 }) {
   const media = useRef<HTMLAudioElement>(null)
+  const seek = useRef<HTMLInputElement>(null)
   const lyricView = useRef<HTMLDivElement>(null)
   const line = useRef<HTMLParagraphElement>(null)
   const [time, setTime] = useState(0)
@@ -27,7 +28,6 @@ export function MusicPlayer({ audio, active, lyric, lyricControls }: {
   const animated = useMotionEnabled()
   const rows = useMemo(() => parseTimedLyrics(lyric ?? ''), [lyric])
   const current = lyricAt(rows, time * 1000)
-  const progress = duration > 0 ? time / duration * 100 : 0
 
   useLayoutEffect(() => {
     const element = media.current
@@ -36,6 +36,30 @@ export function MusicPlayer({ audio, active, lyric, lyricControls }: {
   useLayoutEffect(() => {
     if (!active) media.current?.pause()
   }, [active])
+  useLayoutEffect(() => {
+    const element = media.current
+    const slider = seek.current
+    if (!element || !slider) return
+    // Keep the thumb and fill on the same clock without re-rendering the lyrics on every frame.
+    const paint = (seconds: number) => {
+      slider.valueAsNumber = Math.min(duration, Math.max(0, seconds))
+      const percent = duration ? slider.valueAsNumber / duration * 100 : 0
+      slider.parentElement?.style.setProperty('--music-progress', percent + '%')
+    }
+    paint(time)
+    if (!active || !animated || !playing || !duration) return
+    let last = 0
+    let frame: number
+    const tick = (now: number) => {
+      if (!element.paused && !element.seeking && !document.hidden && now - last >= 15) {
+        paint(element.currentTime)
+        last = now
+      }
+      frame = requestAnimationFrame(tick)
+    }
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
+  }, [active, animated, duration, playing, time])
   useLayoutEffect(() => {
     if (lyricView.current) lyricView.current.scrollTop = 0
   }, [lyric])
@@ -68,18 +92,18 @@ export function MusicPlayer({ audio, active, lyric, lyricControls }: {
         onTimeUpdate={({ currentTarget }) => setTime(currentTarget.currentTime)}
         onSeeked={({ currentTarget }) => setTime(currentTarget.currentTime)}
         onPlaying={({ currentTarget }) => { if (!active) currentTarget.pause(); else setPlaying(true) }}
-        onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
+        onPause={({ currentTarget }) => { setPlaying(false); setTime(currentTarget.currentTime) }} onEnded={() => setPlaying(false)}
         onError={() => { setPlaying(false); setError('无法读取音频预览。封面与歌词仍可操作') }} />
       <div className="music-player-panel">
         <Button variant="default" size="icon" className="rounded-full" aria-label={playing ? '暂停音频' : '播放音频'}
           disabled={!duration} onClick={() => void toggle()}>{playing ? <Pause /> : <Play />}</Button>
         <div className="grid min-w-0 gap-1">
-          <div className="music-seek" style={{ '--music-progress': Math.min(100, Math.max(0, progress)) + '%' } as CSSProperties}>
+          <div className="music-seek">
             <div className="music-seek-track" aria-hidden="true">
               <span className="music-seek-fill">{playing && active && animated && <span className="music-seek-glow" />}</span>
             </div>
-            <input type="range" aria-label="音频进度" aria-valuetext={timeLabel(time)} min={0} max={duration || 1} step="any"
-              disabled={!duration} value={time} onChange={(event) => {
+            <input ref={seek} type="range" aria-label="音频进度" aria-valuetext={timeLabel(time)} min={0} max={duration || 1} step="any"
+              disabled={!duration} defaultValue={0} onChange={(event) => {
                 const next = Number(event.currentTarget.value)
                 if (media.current) { media.current.currentTime = next; setTime(next) }
               }} />

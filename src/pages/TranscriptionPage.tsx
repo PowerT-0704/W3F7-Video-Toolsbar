@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { DragEvent } from 'react'
 import { AudioLines, Check, Clapperboard, FileText, Film, FolderOpen, Play, Upload, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Tabs } from 'radix-ui'
@@ -7,6 +6,7 @@ import type { CaptionAsset, CaptionCue, CaptionFormat, CaptionInput, CaptionLayo
   SubtitleStyle } from '../transcription'
 import { api, errorText, interfaceCopy, type EngineStatus } from '../workspace'
 import { ActionButton } from '../ui/action-button'
+import { useFileDrop } from '../ui/file-drop'
 import { useMotionEnabled } from '../ui/motion-policy'
 import { Button } from '../ui/shadcn/button'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '../ui/shadcn/card'
@@ -348,9 +348,7 @@ export function TranscriptionPage({ active, engine, onConfigure, onSettings }: {
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [removing, setRemoving] = useState(false)
-  const [dragging, setDragging] = useState(false)
   const [endpoints, setEndpoints] = useState({ llm: 'api.deepseek.com', whisper: 'api.openai.com', deeplx: '' })
-  const depth = useRef(0)
   const removed = useRef(new Map<string, CaptionTask['state'] | undefined>())
   const completionSound = useRef<AudioContext>(undefined)
   const sounded = useRef<Batch>(undefined)
@@ -447,13 +445,9 @@ export function TranscriptionPage({ active, engine, onConfigure, onSettings }: {
     })
   }
 
-  function drop(event: DragEvent<HTMLElement>) {
-    event.preventDefault()
-    depth.current = 0
-    setDragging(false)
-    const files = Array.from(event.dataTransfer.files)
-    if (files.length) importAssets(() => captionApi.drop(files))
-  }
+  const { dragging, dropHandlers } = useFileDrop(active && view === 'jobs', (files) => {
+    importAssets(() => captionApi.drop(files))
+  })
 
   function chooseOutput() {
     void action(async () => {
@@ -526,14 +520,7 @@ export function TranscriptionPage({ active, engine, onConfigure, onSettings }: {
   </>
   const runTaskAction = (run: () => Promise<void>) => { if (!removing) void action(run) }
 
-  return <section className="page-layout caption-page" data-view={view}
-    onDrop={(event) => { if (view === 'jobs') drop(event) }} onDragOver={(event) => event.preventDefault()}
-    onDragEnter={(event) => {
-      if (view === 'jobs' && event.dataTransfer.types.includes('Files')) { depth.current++; setDragging(true) }
-    }} onDragLeave={() => {
-      depth.current = Math.max(0, depth.current - 1)
-      if (!depth.current) setDragging(false)
-    }}>
+  return <section className="page-layout caption-page" data-view={view} {...dropHandlers}>
     <header className="page-header caption-title">
       <div><h1>语音转录</h1><p>从本地音视频生成字幕，校对后导出或合成</p></div>
       <Button variant="outline" onClick={onConfigure}>模型与 API</Button>

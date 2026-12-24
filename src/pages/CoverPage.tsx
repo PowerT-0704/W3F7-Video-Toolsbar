@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { DragEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AlertCircle, ArrowDownToLine, Check, CircleCheck, FileVideo, FolderOpen, ImageIcon, LoaderCircle, Maximize2, MonitorPlay, Upload, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Dialog } from 'radix-ui'
@@ -9,6 +8,7 @@ import { ActionButton } from '../ui/action-button'
 import { BlurFade } from '../ui/blur-fade'
 import { BorderBeam } from '../ui/border-beam'
 import { cn } from '../ui/class-names'
+import { useFileDrop } from '../ui/file-drop'
 import { useMotionEnabled } from '../ui/motion-policy'
 import { positionSpotlight } from '../ui/spotlight'
 import { Alert, AlertDescription, AlertTitle } from '../ui/shadcn/alert'
@@ -29,6 +29,12 @@ interface CoverPageProps {
 }
 
 type Review<T> = { id: string; info: T } | { id: string; error: string }
+interface CoverReveal {
+  controller: AbortController
+  videoId?: string
+  coverId?: string
+  scrolling?: { viewport: HTMLElement; top: number }
+}
 
 const coverModeHelp: Record<VideoCoverMode, string> = {
   embedded: '写入 MP4 内嵌封面，保留原音视频编码。相册可能自行选帧',
@@ -52,18 +58,30 @@ function sizeLabel(bytes: number) {
   return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MiB' : Math.ceil(bytes / 1024) + ' KiB'
 }
 
+// Keep the extension or destination folder visible when the leading text is clipped.
+function FileLabel({ value, directory = false }: { value: string; directory?: boolean }) {
+  const split = directory ? Math.max(value.lastIndexOf('\\'), value.lastIndexOf('/')) : value.lastIndexOf('.')
+  if (split <= 0) return <span className="min-w-0 truncate">{value}</span>
+  return <span className="flex min-w-0 flex-1">
+    <span className="truncate">{value.slice(0, split)}</span>
+    <span className="max-w-[calc(100%-4ch)] shrink-0 truncate">{value.slice(split)}</span>
+  </span>
+}
+
 function AssetRow({ kind, asset, info, disabled, onPick }: {
   kind: AssetKind; asset?: Asset; info?: string; disabled: boolean; onPick: () => void
 }) {
   const typeName = kind === 'video' ? '视频' : '封面'
   const Icon = kind === 'video' ? FileVideo : ImageIcon
   return (
-    <div className="flex min-w-0 items-center gap-3">
-      <span className="bg-muted text-muted-foreground grid size-9 shrink-0 place-items-center rounded-md"><Icon className="size-4" /></span>
+    <div className="cover-asset flex min-w-0 items-center gap-3">
+      <span className="bg-muted grid size-10 shrink-0 place-items-center rounded-lg border"><Icon className="size-4" /></span>
       <BlurFade key={asset?.id ?? kind} className="min-w-0 flex-1" delay={asset && kind === 'cover' ? 0.045 : 0}>
         <p className="text-muted-foreground text-xs">{typeName}</p>
-        <p className="truncate text-sm font-medium" title={asset?.frameSource ? asset.name : asset?.path}>{asset?.name ?? '尚未导入'}</p>
-        {asset && <p className="text-muted-foreground mt-0.5 truncate text-xs">{info || sizeLabel(asset.bytes)}</p>}
+        <p className="my-0.5 text-sm font-semibold" title={asset?.frameSource ? asset.name : asset?.path}>
+          {asset ? <FileLabel value={asset.name} /> : '尚未导入'}
+        </p>
+        {asset && <p className="text-muted-foreground truncate text-xs tabular-nums" title={info}>{info || sizeLabel(asset.bytes)}</p>}
       </BlurFade>
       <Button type="button" variant={asset ? 'ghost' : 'outline'} size="sm" disabled={disabled} onClick={onPick}
         aria-label={(asset ? '更换' : '选择') + typeName}>{asset ? '更换' : '选择'}</Button>
@@ -77,7 +95,7 @@ export function CoverPage({ active, engine, preferences, onChooseOutput, onOpenS
   const [videoReview, setVideoReview] = useState<Review<VideoDetails>>()
   const [coverReview, setCoverReview] = useState<Review<string>>()
   const [isSelecting, setIsSelecting] = useState(false)
-  const [dragging, setDragging] = useState(false)
+  const [revealingCover, setRevealingCover] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [frameBusy, setFrameBusy] = useState(false)
   const [progress, setProgress] = useState(0)
@@ -87,31 +105,11 @@ export function CoverPage({ active, engine, preferences, onChooseOutput, onOpenS
   const [error, setError] = useState('')
   const selectingRef = useRef(false)
   const exportingRef = useRef(false)
-  const dragDepth = useRef(0)
-  const dragTimeout = useRef<number>(undefined)
   const currentCoverId = useRef<string>(undefined)
+  const previewCard = useRef<HTMLDivElement>(null)
+  const pendingReveal = useRef<CoverReveal>(undefined)
   const motionEnabled = useMotionEnabled()
   const animated = active && motionEnabled
-
-  const resetDrag = useCallback(() => {
-    window.clearTimeout(dragTimeout.current)
-    dragDepth.current = 0
-    setDragging(false)
-  }, [])
-
-  useEffect(() => {
-    if (!active) {
-      resetDrag()
-      return
-    }
-    window.addEventListener('dragend', resetDrag)
-    window.addEventListener('blur', resetDrag)
-    return () => {
-      window.clearTimeout(dragTimeout.current)
-      window.removeEventListener('dragend', resetDrag)
-      window.removeEventListener('blur', resetDrag)
-    }
-  }, [active, resetDrag])
 
   useEffect(() => api.onProgress((value) => setProgress((previous) => Math.max(previous, value))), [])
 
@@ -138,14 +136,85 @@ export function CoverPage({ active, engine, preferences, onChooseOutput, onOpenS
   const outputDirectory = preferences.outputDirectory || (video ? parentFolder(video.path) : '视频所在文件夹')
   const hasAssets = Boolean(video || cover)
 
-  async function select(action: () => Promise<Asset[]>) {
+  const cancelReveal = useCallback(() => {
+    const request = pendingReveal.current
+    if (!request) return
+    pendingReveal.current = undefined
+    request.controller.abort()
+    setRevealingCover(false)
+    const viewport = request.scrolling?.viewport
+    if (viewport) viewport.scrollTo({ top: viewport.scrollTop, behavior: 'instant' })
+  }, [])
+
+  useLayoutEffect(() => cancelReveal, [active, cancelReveal])
+
+  useLayoutEffect(() => {
+    const request = pendingReveal.current
+    if (!request) return
+    if (!active || engine.kind === 'missing') return cancelReveal()
+    // An older selection can still fail while the new pair is crossing IPC.
+    if (!request.videoId || !request.coverId || request.videoId !== video?.id || request.coverId !== cover?.id) return
+    if (videoError || coverError) return cancelReveal()
+    if (!details || !coverSize || engine.kind !== 'ready') return
+    if (request.scrolling) {
+      if (!animated) {
+        const { viewport, top } = request.scrolling
+        request.scrolling = undefined
+        cancelReveal()
+        viewport.scrollTo({ top, behavior: 'instant' })
+      }
+      return
+    }
+
+    // The timeline replaces its placeholder once inspection finishes. Measure the final row below it.
+    const frame = requestAnimationFrame(() => {
+      if (pendingReveal.current !== request) return
+      const card = previewCard.current
+      const viewport = card?.closest<HTMLElement>('.page-viewport')
+      if (!card || !viewport || !viewport.clientHeight) return cancelReveal()
+      const bounds = card.getBoundingClientRect()
+      const view = viewport.getBoundingClientRect()
+      if (bounds.top >= view.top - 1 && bounds.bottom <= view.bottom + 1) return cancelReveal()
+
+      const top = viewport.scrollTop + bounds.top - view.top - 16
+      if (animated) {
+        request.scrolling = { viewport, top }
+        viewport.addEventListener('scrollend', () => {
+          request.scrolling = undefined
+          cancelReveal()
+        }, { once: true, signal: request.controller.signal })
+      } else cancelReveal()
+      viewport.scrollTo({ top, behavior: animated ? 'smooth' : 'instant' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [active, animated, cancelReveal, cover?.id, coverError, coverSize, details, engine.kind, video?.id, videoError])
+
+  async function select(action: () => Promise<Asset[]>, revealPair = false) {
+    cancelReveal()
     if (selectingRef.current || exportingRef.current) return
+    // Listen before IPC so input during a slow drop also cancels the one-shot reveal.
+    const request: CoverReveal | undefined = revealPair && active && engine.kind !== 'missing'
+      ? { controller: new AbortController() } : undefined
+    if (request) {
+      pendingReveal.current = request
+      const options = { capture: true, passive: true, signal: request.controller.signal }
+      for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown', 'dragenter']) {
+        window.addEventListener(event, cancelReveal, options)
+      }
+      window.addEventListener('blur', cancelReveal, { signal: request.controller.signal })
+      document.addEventListener('visibilitychange', cancelReveal, options)
+    }
     selectingRef.current = true
     setIsSelecting(true)
     setError('')
     try {
       const assets = await action()
       if (!assets.length) return
+      if (request && pendingReveal.current === request) {
+        request.videoId = assets.find((asset) => asset.kind === 'video')?.id
+        request.coverId = assets.find((asset) => asset.kind === 'cover' && !asset.frameSource)?.id
+        setRevealingCover(true)
+      }
       if (assets.some((asset) => asset.kind === 'video') && cover?.frameSource) {
         currentCoverId.current = undefined
         setCoverReview(undefined)
@@ -163,6 +232,7 @@ export function CoverPage({ active, engine, preferences, onChooseOutput, onOpenS
     } catch (reason) {
       setError(errorText(reason))
     } finally {
+      if (request && (!request.videoId || !request.coverId)) cancelReveal()
       selectingRef.current = false
       setIsSelecting(false)
     }
@@ -175,37 +245,9 @@ export function CoverPage({ active, engine, preferences, onChooseOutput, onOpenS
     })
   }
 
-  function onDragEnter(event: DragEvent) {
-    if (!event.dataTransfer.types.includes('Files') || controlsBusy) return
-    event.preventDefault()
-    dragDepth.current++
-    keepDragAlive()
-  }
-
-  function keepDragAlive() {
-    window.clearTimeout(dragTimeout.current)
-    // A drag cancelled in Explorer may stop sending events without a final dragleave.
-    dragTimeout.current = window.setTimeout(resetDrag, 750)
-    setDragging(true)
-  }
-
-  function onDragLeave(event: DragEvent) {
-    if (!dragDepth.current) return
-    const next = event.relatedTarget
-    if (next instanceof Node && !event.currentTarget.contains(next)) {
-      resetDrag()
-      return
-    }
-    dragDepth.current = Math.max(0, dragDepth.current - 1)
-    if (!dragDepth.current) resetDrag()
-  }
-
-  function onDrop(event: DragEvent) {
-    event.preventDefault()
-    resetDrag()
-    const files = Array.from(event.dataTransfer.files)
-    if (files.length) void select(() => api.drop(files))
-  }
+  const { dragging, dropHandlers } = useFileDrop(active && !controlsBusy, (files) => {
+    void select(() => api.drop(files), files.length === 2)
+  })
 
   async function exportCover() {
     if (!video || !cover || !canExport || exportingRef.current || selectingRef.current) return
@@ -246,14 +288,7 @@ export function CoverPage({ active, engine, preferences, onChooseOutput, onOpenS
     colorFrom="var(--drop-beam-start)" colorTo="var(--drop-beam-end)" />
 
   return (
-    <section className="page-layout" onDragEnter={onDragEnter} onDragLeave={onDragLeave} onDrop={onDrop}
-      onDragOver={(event) => {
-        event.preventDefault()
-        if (event.dataTransfer.types.includes('Files')) {
-          event.dataTransfer.dropEffect = controlsBusy ? 'none' : 'copy'
-          if (!controlsBusy) keepDragAlive()
-        }
-      }}>
+    <section className="page-layout" {...dropHandlers}>
       <header className="page-header">
         <div className="grid gap-1.5">
           <h1>视频封面封装</h1>
@@ -300,14 +335,15 @@ export function CoverPage({ active, engine, preferences, onChooseOutput, onOpenS
           </EmptyContent>
         </Empty>
       ) : (
-        <div className="cover-grid">
+        <div className="cover-grid" data-revealing={revealingCover && animated}>
           {video && details && details.duration > 0 ? <VideoTimeline key={video.id} video={video} details={details}
               active={active} disabled={controlsBusy} onBusy={setFrameBusy}
               onUseFrame={(id) => select(async () => [await api.useFrame(id)])} /> : (
             <Card className="editor-panel min-w-0 gap-4 py-5">
-              <CardHeader><CardTitle className="flex items-center gap-2"><MonitorPlay className="text-muted-foreground size-4" />视频预览</CardTitle></CardHeader>
+              <CardHeader className="flex items-center"><CardTitle className="flex items-center gap-2"><MonitorPlay className="text-muted-foreground size-4" />视频预览</CardTitle></CardHeader>
               <CardContent>
-                <Empty className="editor-empty bg-muted/40 rounded-lg border-0">
+                <Empty className="editor-empty bg-muted/40 rounded-lg border-0"
+                  data-reading={Boolean(video && !videoError && engine.kind !== 'missing')}>
                   <EmptyHeader>
                     <EmptyMedia variant="icon"><FileVideo /></EmptyMedia>
                     <EmptyTitle>{!video ? '待导入视频' : videoError ? '视频无法预览' : engine.kind === 'missing' ? '预览需要 FFmpeg' : '正在读取视频'}</EmptyTitle>
@@ -317,7 +353,7 @@ export function CoverPage({ active, engine, preferences, onChooseOutput, onOpenS
             </Card>
           )}
 
-          <Card className="min-w-0 gap-3.5 py-5">
+          <Card ref={previewCard} className="min-w-0 gap-3.5 py-5">
             <CardHeader><CardTitle className="flex items-center gap-2"><ImageIcon className="text-muted-foreground size-4" />封面预览</CardTitle></CardHeader>
             <CardContent>
               <Dialog.Root>
@@ -371,7 +407,7 @@ export function CoverPage({ active, engine, preferences, onChooseOutput, onOpenS
                 <span className="text-muted-foreground text-xs">输出文件夹</span>
                 <Button variant="outline" className="w-full min-w-0 justify-start" disabled={controlsBusy}
                   title={outputDirectory} aria-label="选择输出文件夹" onClick={() => void changeOutput()}>
-                  <FolderOpen /><span className="min-w-0 truncate">{outputDirectory}</span>
+                  <FolderOpen /><FileLabel value={outputDirectory} directory />
                 </Button>
                 <label htmlFor="video-cover-mode" className="text-muted-foreground mt-1 text-xs">封面方式</label>
                 <select id="video-cover-mode" className="border-input bg-background text-foreground w-full min-w-0 rounded-md border px-2 py-1.5 text-sm disabled:opacity-50"
@@ -411,7 +447,9 @@ export function CoverPage({ active, engine, preferences, onChooseOutput, onOpenS
                   <BlurFade key={output.path} className="grid gap-2">
                     <div className="min-w-0 text-sm" role="status">
                       <p className="flex items-center gap-2"><Check className="result-check size-4" />{output.message}</p>
-                      <p className="text-muted-foreground mt-1 truncate text-xs" title={output.path}>{output.path.split(/[\\/]/).at(-1)}</p>
+                      <p className="text-muted-foreground mt-1 text-xs" title={output.path}>
+                        <FileLabel value={output.path.split(/[\\/]/).at(-1) ?? output.path} />
+                      </p>
                     </div>
                     <Button variant="outline" onClick={() => void api.revealOutput()}><FolderOpen />在资源管理器中查看</Button>
                   </BlurFade>

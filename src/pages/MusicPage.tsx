@@ -3,6 +3,7 @@ import { AlertCircle, ArrowDownToLine, Check, FileMusic, FolderOpen, ImageIcon, 
 import type { MusicImage, MusicSelection, SquareCrop } from '../bridge'
 import { api, errorText, interfaceCopy, type EngineStatus } from '../workspace'
 import { ActionButton } from '../ui/action-button'
+import { useFileDrop } from '../ui/file-drop'
 import { Alert, AlertDescription, AlertTitle } from '../ui/shadcn/alert'
 import { Badge } from '../ui/shadcn/badge'
 import { Button } from '../ui/shadcn/button'
@@ -21,7 +22,6 @@ export function MusicPage({ active, engine, onOpenSettings, onRetry }: {
   const [lyricSource, setLyricSource] = useState<'embedded' | 'local'>('embedded')
   const [candidate, setCandidate] = useState<MusicImage>()
   const [previewError, setPreviewError] = useState('')
-  const [dragging, setDragging] = useState(false)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -90,20 +90,12 @@ export function MusicPage({ active, engine, onOpenSettings, onRetry }: {
     })
   }
 
+  const { dragging, dropHandlers } = useFileDrop(active && ready && !busy && !candidate, (files) => {
+    void load(() => api.dropMusic(files))
+  })
+
   return (
-    <section className="page-layout" onDragOver={(event) => {
-      if (!event.dataTransfer.types.includes('Files')) return
-      event.preventDefault()
-      event.dataTransfer.dropEffect = ready && !busy ? 'copy' : 'none'
-      setDragging(ready && !busy)
-    }} onDragLeave={(event) => {
-      if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false)
-    }} onDrop={(event) => {
-      event.preventDefault()
-      setDragging(false)
-      const files = Array.from(event.dataTransfer.files)
-      if (ready && !busy && !candidate && files.length) void load(() => api.dropMusic(files))
-    }}>
+    <section className="page-layout" {...dropHandlers}>
       <header className="page-header">
         <div className="grid gap-1.5"><h1>音乐封面解析</h1><p>预览 FLAC 和 MP3，导出内嵌封面与歌词，也可另存带新封面或歌词的音频副本</p></div>
         <Badge variant="outline" role="status">
@@ -134,9 +126,9 @@ export function MusicPage({ active, engine, onOpenSettings, onRetry }: {
       </Empty> : <>
         <Card className={cn('min-w-0 gap-3 py-4', dragging && 'drop-active')}>
           <CardContent className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
               <FileMusic className="text-muted-foreground size-4 shrink-0" />
-              <span className="min-w-0 truncate text-sm font-medium" title={audio.name}>{audio.name}</span>
+              <span className="min-w-0 truncate text-sm font-semibold" title={audio.name}>{audio.name}</span>
               <Badge variant="secondary">{audio.format.toUpperCase()}</Badge>
             </div>
             <Button variant="outline" size="sm" disabled={!ready || !!busy} onClick={() => void load(api.pickMusic)}>
@@ -154,7 +146,7 @@ export function MusicPage({ active, engine, onOpenSettings, onRetry }: {
                 {audio.covers.map((picture, index) => <option key={picture.index} value={index}>{picture.label}</option>)}
               </select>}
               {cover && previewLabel && !brokenPreview ? <figure className="bg-muted/40 grid min-h-40 place-items-center overflow-hidden rounded-md">
-                <img key={previewLabel} className="block max-h-64 w-full object-contain" src={previewLabel} alt={cover.label}
+                <img key={previewLabel} className="block max-h-64 max-w-full rounded-md object-contain" src={previewLabel} alt={cover.label}
                   onError={() => setPreviewError(previewLabel)} />
               </figure> : <p className="text-muted-foreground text-sm">
                 {!cover ? '无内嵌封面' : cover.extension ? '无法预览此封面，可尝试另存原图' : '检测到内嵌封面，当前无法导出此图片格式'}
@@ -204,7 +196,7 @@ export function MusicPage({ active, engine, onOpenSettings, onRetry }: {
             <Card className="min-w-0 gap-3 py-4">
               <CardHeader><CardTitle>音频副本</CardTitle></CardHeader>
               <CardContent className="grid gap-3">
-                <p className="text-muted-foreground text-sm break-words" title={imported?.name}>
+                <p className="text-muted-foreground text-sm wrap-anywhere" title={imported?.name}>
                   {imported ? (lyricIssue ? '仅预览 · ' : '待封装歌词 · ') + imported.name : interfaceCopy(audio.lyricWarning || (audio.lyrics.length ? '可导入本地 LRC 替换内嵌歌词' : '无内嵌歌词'))}
                 </p>
                 {audio.lyricWriteIssue && <p className="text-muted-foreground text-xs">{interfaceCopy(audio.lyricWriteIssue)}</p>}

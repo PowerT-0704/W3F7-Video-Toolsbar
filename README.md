@@ -4,7 +4,7 @@
 
 **面向视频与音频工作流的本地工具箱。**
 
-当前正式版 **v1.3.3**
+当前正式版 **v1.3.4**
 
 [![正式版](https://img.shields.io/github/v/release/PowerT-0704/W3F7-Video-Toolsbar?label=release&style=flat-square)](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/latest)
 [![Release 附件累计下载](https://img.shields.io/github/downloads/PowerT-0704/W3F7-Video-Toolsbar/total?label=downloads&style=flat-square)](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases)
@@ -12,11 +12,20 @@
 [![MIT 许可](https://img.shields.io/badge/license-MIT-805abc?style=flat-square)](LICENSE)
 [![FFmpeg](https://img.shields.io/badge/engine-FFmpeg-4e9a76?style=flat-square)](https://ffmpeg.org/download.html#build-windows)
 
-[📦 Windows x64 安装版](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.3/W3F7-Video-Toolsbar-1.3.3-Setup-x64.exe) · [🗜️ 便携版 ZIP](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.3/W3F7-Video-Toolsbar-1.3.3-win-x64.zip) · [⚡ 单文件 BAT](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.3/W3F7-Video-Cover.bat) · [🔐 SHA-256 校验清单](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.3/SHA256SUMS-v1.3.3.txt) · [发布说明](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/tag/v1.3.3)
+[📦 Windows x64 安装版](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.4/W3F7-Video-Toolsbar-1.3.4-Setup-x64.exe) · [🗜️ 便携版 ZIP](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.4/W3F7-Video-Toolsbar-1.3.4-win-x64.zip) · [⚡ 单文件 BAT](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.4/W3F7-Video-Cover.bat) · [🔐 SHA-256 校验清单](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/download/v1.3.4/SHA256SUMS-v1.3.4.txt) · [发布说明](https://github.com/PowerT-0704/W3F7-Video-Toolsbar/releases/tag/v1.3.4)
 
 [🌐 项目官网](https://w3f7.cn/video-toolsbox/) · [功能速览](#功能速览) · [界面预览](#界面预览) · [功能展示](#功能展示) · [快速开始](#快速开始) · [开发路线图](ROADMAP.md) · [历史验收记录](docs/verification.md)
 
 </div>
+
+## v1.3.4 更新公告
+
+一起拖入 MP4 和封面图，读取完成后就能看到封面预览。想继续选帧时，滚动鼠标或操作时间轴即可接管。视频、时间轴、封面和输出设置仍在原来的位置。
+
+- **视频封面**　读取时提前留出预览空间，减小布局跳动。时间码和刻度更清晰，长文件名优先保留扩展名，长路径优先显示目标文件夹。
+- **音乐试听**　进度条跟随实际播放时间平滑移动，歌词高亮更稳定。长歌名和 LRC 文件名不再挤走控件。
+- **语音转录**　长素材名不会遮住移除按钮。字幕校对表头与输入框对齐，修复双行文字多出滚动条和连续长英文超出预览区的问题。
+- **桌面交互**　三个工具统一清除取消拖入后的高亮。窄窗保留侧栏图标，点击工作区收起固定侧栏，拖选、拖动或滚动时保持展开。
 
 ## 功能速览
 
@@ -64,7 +73,7 @@
 
 <p align="center"><sub>实测 · 导入本地 FLAC，试听并拖动进度，同时查看内嵌封面与歌词</sub></p>
 
-### 🎙️ 语音转录 · v1.3.2
+### 🎙️ 语音转录
 
 本地音视频可用必剪免 Key 转录。工作台支持长音频分块、单项和批量任务、编辑与重译字幕、导出 SRT、ASS、VTT、TXT、JSON，以及生成带软字幕或硬字幕的视频。
 
@@ -96,6 +105,8 @@
 
 把 MP4 和 PNG、JPG 或 JPEG 封面拖入虚线区域，也可以用「选择视频」「选择封面」导入，或从视频时间轴选取一帧作为封面。在「输出设置」确认保存位置和封面方式，点击「封装封面」。完成后可在资源管理器中查看成品。
 
+同时拖入两份素材时，封面已完整显示就不会重复滚动。分开导入、单独换图、使用当前帧或读取失败时保留当前位置。开启应用或系统的「减少动效」后，符合条件时直接定位。
+
 | 封面方式 | 成品 | 处理方式 |
 | --- | --- | --- |
 | 仅内嵌封面（默认） | `原名_cover_jpeg.mp4` 或 `原名_cover.mp4` | 内嵌 JPEG 或 PNG，保留原音视频码流、首帧和时长 |
@@ -112,7 +123,7 @@
 
 旧版首帧方式只编码封面帧，再用 H.264 `avc3` 与原视频码流拼接。两段携带各自的 H.264 参数集。FFmpeg 能解出封面帧，但 iQOO 15 Ultra 的 OriginOS 相册 11.0.6.8 在这份拼接成品上仍显示黑图。Android MediaStore 能读到仅内嵌的 JPEG 和 PNG，OriginOS 相册列表仍显示原片开头的黑画面。保留黑色首帧并转为 HEVC 后，结果相同。
 
-本版统一编码首帧和后续画面为 H.264 `avc1`。同源 2K60 样片实测由 4,319 帧变为 4,320 帧，只多 16.67 毫秒。仅首帧、首帧加 JPEG、首帧加 PNG 经普通文件传输入库后，均在这台 iQOO 的相册列表显示蓝色封面并可播放。HEVC 单帧对照也能显示封面。
+从 v1.3.3 起，首帧和后续画面统一编码为 H.264 `avc1`。同源 2K60 样片实测由 4,319 帧变为 4,320 帧，只多 16.67 毫秒。仅首帧、首帧加 JPEG、首帧加 PNG 经普通文件传输入库后，均在这台 iQOO 的相册列表显示蓝色封面并可播放。HEVC 单帧对照也能显示封面。
 
 用户补测的 iOS 与 HarmonyOS 相册也能显示首帧封面，仅内嵌封面未显示。要在这些已测手机相册显示指定封面，可以选择方式 2「仅添加至第一帧」或方式 3「内嵌并添加至第一帧」。微信和 QQ 的发布入口各自决定取图方式。 [封面验收记录](docs/verification.md)
 
@@ -137,7 +148,7 @@
 
 ## 设置与更新
 
-- 鼠标移入左侧图标栏可展开导航。用顶部按钮或 `Ctrl+B` 固定展开，点击工作区空白处收回。窄窗可通过顶部按钮打开抽屉。
+- 鼠标移入左侧图标栏可展开导航。用顶部按钮或 `Ctrl+B` 固定展开，点击工作区的文字、表单或卡片即可收回。拖选文字、拖动时间轴和滚动时侧栏保持展开。窗口缩到 750 px 时仍显示图标栏。
 - 设置页的标题与卡片在侧栏右侧的工作区居中。
 - 深浅主题会在下次启动时恢复。主题过渡和音乐页流光遵循应用的「减少动效」及 Windows 动画设置。[微软动画设置说明](https://support.microsoft.com/zh-cn/accessibility/windows/make-it-easier-to-focus-on-tasks)
 - 「设置 → 存储与缓存」可查看抽帧和临时封面的占用、迁移缓存位置或清理闲置缓存。

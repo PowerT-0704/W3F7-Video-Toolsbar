@@ -238,6 +238,8 @@ export function VideoTimeline({ video, details, active, disabled, onUseFrame, on
   }
 
   const position = Math.max(0, Math.min(time, details.duration))
+  const ticks = rulerTicks(details.duration)
+  const division = (ticks[1] ?? details.duration) / details.duration / 5
   const status = decoding ? '正在定位视频帧…' : message || (fallback ? '当前编码无法连续播放，可以拖动时间轴选帧' : '')
   return (
     <Card className="editor-panel min-w-0 gap-4 py-5" aria-label="视频时间轴">
@@ -271,8 +273,8 @@ export function VideoTimeline({ video, details, active, disabled, onUseFrame, on
           </div>
           <div className="editor-seek" style={{ '--playhead': `${position / details.duration * 100}%` } as CSSProperties}>
             <div className="editor-scale" aria-hidden="true">
-              <div className="editor-ruler">
-                {rulerTicks(details.duration).map((tick) => <span key={tick} style={{ left: `${tick / details.duration * 100}%` }}>
+              <div className="editor-ruler" style={{ backgroundSize: `${division * 100}% 5px` }}>
+                {ticks.map((tick) => <span key={tick} style={{ left: `${tick / details.duration * 100}%` }}>
                   {clockLabel(tick).replace(/\.000$/, '')}
                 </span>)}
               </div>

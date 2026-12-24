@@ -164,7 +164,7 @@ test('isolated Electron opens the subtitle workflow and saves a Canvas subtitle 
     return true
   }, name)
   const page = (name) => run((selector, target) => document.querySelector(selector)?.dataset.page === target, active, name)
-  async function dropFiles(target, files) {
+  async function dropFiles(target, files, interrupt = false) {
     await call('DOM.enable')
     await run(() => {
       if (document.querySelector('#w3f7-test-file')) return
@@ -178,11 +178,13 @@ test('isolated Electron opens the subtitle workflow and saves a Canvas subtitle 
     const dom = await call('DOM.getDocument')
     const element = await call('DOM.querySelector', { nodeId: dom.root.nodeId, selector: '#w3f7-test-file' })
     await call('DOM.setFileInputFiles', { nodeId: element.nodeId, files })
-    await run((selector) => {
+    await run((selector, stop) => {
       const files = new DataTransfer()
       for (const file of document.querySelector('#w3f7-test-file').files) files.items.add(file)
-      document.querySelector(selector).dispatchEvent(new DragEvent('drop', { dataTransfer: files, bubbles: true, cancelable: true }))
-    }, active + ' ' + target)
+      const zone = document.querySelector(selector)
+      zone.dispatchEvent(new DragEvent('drop', { dataTransfer: files, bubbles: true, cancelable: true }))
+      if (stop) zone.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -1 }))
+    }, active + ' ' + target, interrupt)
   }
   const queueTasks = () => run(() => window.videoTools.transcription.tasks())
   const queueDialog = () => run(() => document.querySelector('[role="alertdialog"]')?.textContent)
@@ -230,9 +232,23 @@ test('isolated Electron opens the subtitle workflow and saves a Canvas subtitle 
     return { rail: bounds('.caption-tabs-list'), thumb: bounds('.caption-tab-selection') }
   })
   const pointer = (type, point) => call('Input.dispatchMouseEvent', {
-    type, ...point, button: type === 'mouseMoved' ? 'none' : 'left',
+    type, ...point, button: 'left',
     buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1,
   })
+  const elementPoint = (selector, across = .5, down = .5) => run((query, x, y) => {
+    const rect = document.querySelector(query).getBoundingClientRect()
+    return { x: Math.round(rect.left + rect.width * x), y: Math.round(rect.top + rect.height * y) }
+  }, selector, across, down)
+  async function clickAt(point) {
+    await pointer('mousePressed', point)
+    await pointer('mouseReleased', point)
+  }
+  const movePointer = (point) => call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point, buttons: 0 })
+  async function pressKey(key, windowsVirtualKeyCode, modifiers = 0) {
+    const code = key === 'b' ? 'KeyB' : key
+    await call('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode, modifiers })
+    await call('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode, modifiers })
+  }
   async function pointerTab(view, expectedHeights) {
     const point = await tabPoint(view)
     await pointer('mousePressed', point)
@@ -256,12 +272,88 @@ test('isolated Electron opens the subtitle workflow and saves a Canvas subtitle 
   assert.equal(await run(() => [...document.querySelectorAll('.home-description p')].length === 2 &&
     [...document.querySelectorAll('.home-description p')].every((item) => !item.textContent.trim().endsWith('。'))), true)
   assert.equal(await run(() => window.videoTools.settings().then((settings) => settings.outputDirectory)), directory, 'isolated profile was used')
+  await setPinned(true)
+  assert.equal(await nav('开发日志'), true)
+  await until(() => page('changelog'), '打开开发日志')
+  assert.equal(await pinned(), true, '点击导航保持固定侧栏')
+  assert.match(await run(() => document.querySelector('.changelog-entry').textContent), /v1\.3\.4/)
+  const textDrag = await run(() => {
+    const text = document.querySelector('.changelog-entry [data-slot="card-content"] li').firstChild
+    const range = document.createRange()
+    range.setStart(text, 18)
+    range.setEnd(text, 28)
+    const rect = range.getClientRects()[0]
+    const y = Math.round(rect.top + rect.height / 2)
+    range.setStart(text, 32)
+    range.setEnd(text, 36)
+    const next = range.getClientRects()[0]
+    return {
+      start: { x: Math.round(rect.left), y }, end: { x: Math.round(rect.right), y },
+      click: { x: Math.round(next.left + next.width / 2), y: Math.round(next.top + next.height / 2) },
+    }
+  })
+  await movePointer(textDrag.start)
+  await pointer('mousePressed', textDrag.start)
+  await pointer('mouseMoved', { ...textDrag.start, x: textDrag.start.x + 12 })
+  await pointer('mouseMoved', textDrag.end)
+  await pointer('mouseReleased', textDrag.end)
+  assert.ok(await run(() => getSelection().toString().length > 0), '真实拖动选中了日志正文')
+  assert.equal(await pinned(), true, '拖选开发日志正文保持侧栏')
+  await clickAt(textDrag.click)
+  await until(async () => !await pinned(), '点击开发日志正文收起侧栏')
+
   ffmpeg('-f', 'lavfi', '-i', 'color=c=gold:size=160x90', '-frames:v', '1', '-update', '1', cover)
   assert.equal(await nav('视频封面封装'), true)
   await until(() => page('cover'), '打开封面工作台')
+  await run(() => {
+    const viewport = document.querySelector('[data-page="cover"]')
+    viewport.focus({ preventScroll: true })
+    const scroll = viewport.scrollTo.bind(viewport)
+    window.fixtureCoverScrolls = []
+    viewport.scrollTo = (options) => {
+      window.fixtureCoverScrolls.push(options.behavior)
+      scroll(options)
+    }
+  })
   await dropFiles('[data-drop-zone="initial"]', [input, cover])
   await until(() => run(() => document.querySelector('#video-cover-mode')?.value === 'embedded'
     && document.querySelector('#video-cover-format')?.value === 'jpeg'), '默认仅内嵌 JPEG')
+  await until(() => run(() => {
+    const viewport = document.querySelector('[data-page="cover"]')
+    const card = viewport.querySelector('.cover-preview-stage')?.closest('[data-slot="card"]')?.getBoundingClientRect()
+    const view = viewport.getBoundingClientRect()
+    return viewport.querySelector('.action-button:enabled') && card && card.top >= view.top && card.bottom <= view.bottom
+  }), '同时导入后完整显示封面预览')
+  assert.deepEqual(await run(() => window.fixtureCoverScrolls), ['instant'], '减少动效时只定位一次')
+  assert.equal(await run(() => document.activeElement === document.querySelector('[data-page="cover"]')), true, '定位不移动焦点')
+  await run(() => { document.querySelector('[data-page="cover"]').scrollTop = 0 })
+  for (const [files, interrupt, label] of [
+    [[cover], false, '单独更换图片'], [[cover, input], true, '读取时滚轮接管'],
+  ]) {
+    const priorImage = await run(() => document.querySelector('.cover-preview-stage img').src)
+    await dropFiles('[data-drop-zone="replacement"]', files, interrupt)
+    await until(() => run((previous) => {
+      const image = document.querySelector('.cover-preview-stage img')
+      return image && image.src !== previous && image.naturalWidth && Boolean(document.querySelector('.cover-inspector .action-button:enabled'))
+    }, priorImage), label + '读取完成')
+    assert.deepEqual(await run(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      return [document.querySelector('[data-page="cover"]').scrollTop, window.fixtureCoverScrolls]
+    }), [0, ['instant']], label + '不会拉回封面区')
+  }
+  await run(() => { delete document.querySelector('[data-page="cover"]').scrollTo })
+  await setPinned(true)
+  const scrubber = 'input[type="range"][aria-label="视频定位"]'
+  await until(() => run((selector) => document.querySelector(selector)?.disabled === false, scrubber), '视频定位控件已就绪')
+  await run((selector) => document.querySelector(selector).scrollIntoView({ block: 'center' }), scrubber)
+  const seekStart = await elementPoint(scrubber, .45)
+  const seekEnd = await elementPoint(scrubber, .65)
+  await pointer('mousePressed', seekStart)
+  await pointer('mouseMoved', seekEnd)
+  await pointer('mouseReleased', seekEnd)
+  await until(() => run((selector) => document.querySelector(selector).valueAsNumber > 0, scrubber), '拖动已移动视频定位')
+  assert.equal(await pinned(), true, '拖动视频控件保持固定侧栏')
+  await setPinned(false)
   assert.deepEqual(await run(() => [...document.querySelectorAll('#video-cover-mode option')].map(option => option.value)),
     ['embedded', 'first-frame', 'both'])
   await until(() => click('封装封面'), '从桌面导出默认 JPEG 内嵌')
@@ -345,8 +437,11 @@ test('isolated Electron opens the subtitle workflow and saves a Canvas subtitle 
   await until(() => page('models'), '打开模型设置')
   await until(() => run((selector) => [...document.querySelectorAll(selector + ' input')].some((input) => input.value === 'deepseek-flash'), active), '默认模型可见')
   await setPinned(true)
-  await run((selector) => document.querySelector(selector + ' input').click(), active)
-  assert.equal(await pinned(), true, '点击输入控件时保持侧栏')
+  const modelInput = active + ' .caption-settings input'
+  await clickAt(await elementPoint(modelInput))
+  await until(async () => !await pinned(), '点击模型输入框收起侧栏')
+  assert.equal(await run((selector) => document.activeElement === document.querySelector(selector), modelInput), true, '模型输入框保留焦点')
+  await setPinned(true)
   await run((selector) => document.querySelector(selector + ' [data-slot="card-content"]').click(), active)
   await until(async () => !await pinned(), '模型页卡片内边距收起侧栏')
   const model = await run(async (port) => {
@@ -362,6 +457,26 @@ test('isolated Electron opens the subtitle workflow and saves a Canvas subtitle 
   assert.equal(await nav('语音转录'), true)
   await until(() => page('transcription'), '打开语音转录')
   await setPinned(true)
+  await clickAt(await elementPoint('.caption-presets .caption-field > span', .07))
+  await until(async () => !await pinned(), '点击选用预设标签收起侧栏')
+  await setPinned(true)
+  const splitSelect = '.caption-processing-scroll select:has(option[value="original"])'
+  await clickAt(await elementPoint(splitSelect))
+  await until(async () => !await pinned(), '点击原生下拉框收起侧栏')
+  assert.equal(await run((selector) => document.activeElement === document.querySelector(selector), splitSelect), true, '下拉框保留焦点')
+  assert.equal(await run((selector) => document.querySelector(selector).matches(':open'), splitSelect), true, '原生菜单确实打开')
+  await pressKey('ArrowDown', 40)
+  await pressKey('Enter', 13)
+  await until(() => run((selector) => document.querySelector(selector).value === 'original', splitSelect), '原生下拉框可选中另一项')
+  assert.equal(await change('字幕断句', 'rules'), true)
+  await setPinned(true)
+  const scrollBox = '.caption-processing-scroll'
+  await call('Input.dispatchMouseEvent', {
+    type: 'mouseWheel', ...await elementPoint(scrollBox), deltaX: 0, deltaY: 175,
+  })
+  await until(() => run((selector) => document.querySelector(selector).scrollTop > 0, scrollBox), '滚动处理参数')
+  assert.equal(await pinned(), true, '滚动时保持侧栏')
+  await run((selector) => { document.querySelector(selector).scrollTop = 0 }, scrollBox)
   await run((selector) => document.querySelector(selector + ' .caption-processing-scroll').click(), active)
   await until(async () => !await pinned(), '转录滚动区空白收起侧栏')
   assert.equal(await run((selector) => {
@@ -377,7 +492,36 @@ test('isolated Electron opens the subtitle workflow and saves a Canvas subtitle 
       start.getBoundingClientRect().bottom < output.bottom && scroller.scrollHeight > scroller.clientHeight
   }, active), true)
   await screenshot('task-settings-wide')
-  await call('Emulation.setDeviceMetricsOverride', { width: 750, height: 650, deviceScaleFactor: 1, mobile: false })
+  const sidebarBounds = (expanded) => run((open) => {
+    const panel = document.querySelector('.desktop-shell [data-slot="sidebar-container"]')
+    const gap = document.querySelector('.desktop-shell [data-slot="sidebar-gap"]')
+    const main = document.querySelector('.desktop-main').getBoundingClientRect()
+    const button = panel?.querySelector('button[aria-label="语音转录"]')
+    if (!gap || !button?.getClientRects().length) return false
+    const rail = panel.getBoundingClientRect()
+    const railWidth = gap.getBoundingClientRect().width
+    return (open ? rail.width > railWidth + 100 : railWidth > 0 && Math.abs(rail.width - railWidth) < 1) &&
+      { left: main.left, right: main.right, viewport: window.innerWidth }
+  }, expanded)
+  for (const width of [1150, 768, 767, 750]) {
+    await call('Emulation.setDeviceMetricsOverride', { width, height: 650, deviceScaleFactor: 1, mobile: false })
+    const collapsed = await until(() => sidebarBounds(false), width + ' px 有图标栏')
+    assert.equal(collapsed.viewport, width)
+    assert.ok(collapsed.right <= width, '工作区在窗口内 ' + JSON.stringify(collapsed))
+    await setPinned(true)
+    assert.deepEqual(await until(() => sidebarBounds(true), width + ' px 可展开'), collapsed, '固定展开时主区位置与宽度不变')
+    await clickAt(await elementPoint(active + ' .page-header', .65))
+    await until(async () => !await pinned() && await sidebarBounds(false), width + ' px 点击工作区收起')
+  }
+  await movePointer({ x: 24, y: 140 })
+  await until(() => sidebarBounds(true), '750 px 悬停展开图标栏')
+  assert.equal(await pinned(), false, '悬停不会改变固定状态')
+  await movePointer({ x: 450, y: 140 })
+  await until(() => sidebarBounds(false), '750 px 移开指针收起')
+  await pressKey('b', 66, 2)
+  await until(pinned, '750 px 可用 Ctrl+B 固定')
+  await pressKey('b', 66, 2)
+  await until(async () => !await pinned(), '750 px 可用 Ctrl+B 取消固定')
   assert.equal(await run((selector) => {
     const page = document.querySelector(selector)
     const rect = (part) => page.querySelector(part).getBoundingClientRect()
@@ -395,7 +539,10 @@ test('isolated Electron opens the subtitle workflow and saves a Canvas subtitle 
   await screenshot('task-settings-narrow')
   await call('Emulation.clearDeviceMetricsOverride')
   assert.equal(await change('字幕断句', 'original'), true)
-  assert.equal(await click('保存为预设'), true)
+  await setPinned(true)
+  await clickAt(await elementPoint('.caption-presets button'))
+  await until(async () => !await pinned(), '点击保存为预设按钮收起侧栏')
+  await until(() => run(() => Boolean(document.querySelector('[role="dialog"] input'))), '保存为预设按钮照常打开输入框')
   await presetName('视频校对 V1')
   await until(() => clickDialog('保存预设'), '命名保存预设')
   const preset = await until(() => run(() => window.videoTools.transcription.listPresets().then((items) => items[0])), '预设写入')

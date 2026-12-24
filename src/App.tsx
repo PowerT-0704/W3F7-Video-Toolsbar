@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { CSSProperties, MouseEvent } from 'react'
+import type { CSSProperties, MouseEvent, PointerEvent } from 'react'
 import { AudioLines, Clapperboard, Cpu, FileMusic, History, House, Info, Network, Settings2 } from 'lucide-react'
 import { LayoutGroup, motion } from 'motion/react'
 import type { Page, Preferences, Theme, UpdateResult } from './bridge'
@@ -33,6 +33,11 @@ const pages = {
   about: { label: '关于', icon: Info },
 } as const
 type Navigation = { page: Page; outgoing?: { page: Page; style: CSSProperties } }
+type WorkspacePress = { pointerId: number; x: number; y: number; dragged: boolean }
+
+function movedSincePress(press: WorkspacePress, event: MouseEvent<HTMLElement>) {
+  return Math.hypot(event.clientX - press.x, event.clientY - press.y) >= 5
+}
 
 function NavigationItem({ page, current, onNavigate }: { page: Page; current: Page; onNavigate: (page: Page) => void }) {
   const { label, icon: Icon } = pages[page]
@@ -77,6 +82,7 @@ export function App() {
   const savingTheme = useRef(false)
   const engineRevision = useRef(0)
   const main = useRef<HTMLElement>(null)
+  const workspacePress = useRef<WorkspacePress>(undefined)
   const movePageFocus = useRef(false)
   const systemReduced = useSystemReducedMotion()
   const reduced = systemReduced || preferences.reduceMotion
@@ -84,19 +90,24 @@ export function App() {
   const ready = preferencesLoaded && (startupFinished || reduced)
   const sidebar = useHoverSidebar()
 
-  function dismissSidebarOnBackground(event: MouseEvent<HTMLElement>) {
-    const target = event.target
-    if (event.defaultPrevented || event.button !== 0 || !(target instanceof Element) || !event.currentTarget.contains(target)) return
-    const viewport = target.closest('[data-page-state="active"]')
-    const wrapsCaption = viewport?.matches('[data-page="transcription"], [data-page="models"]')
-    if (wrapsCaption) {
-      const interactive = target.closest('button, a, label, input, select, textarea, summary, video, audio, [contenteditable], [role="tablist"], [role="dialog"], [role="alertdialog"], [role="slider"]')
-      if (!interactive && window.getSelection()?.type !== 'Range') sidebar.dismissPin()
-      return
-    }
-    if (target === event.currentTarget || target.matches('.workspace-container, .page-viewport, .page-transition, .page-layout, .page-header, .home-hero')) {
-      sidebar.dismissPin()
-    }
+  function beginWorkspacePress(event: PointerEvent<HTMLElement>) {
+    if (!event.isPrimary || event.button !== 0 || !(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return
+    workspacePress.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, dragged: false }
+  }
+
+  function trackWorkspacePress(event: PointerEvent<HTMLElement>) {
+    const press = workspacePress.current
+    if (press?.pointerId !== event.pointerId || press.dragged) return
+    if (event.type === 'pointercancel' || ((event.buttons & 1) && movedSincePress(press, event))) press.dragged = true
+  }
+
+  function dismissSidebarOnWorkspaceClick(event: MouseEvent<HTMLElement>) {
+    if (event.button !== 0 || !(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return
+    const press = workspacePress.current
+    workspacePress.current = undefined
+    // Keyboard and assistive technology clicks can arrive without a pointer press.
+    if (event.detail > 0 && (!press || press.dragged || movedSincePress(press, event))) return
+    sidebar.dismissPin()
   }
 
   function navigate(next: Page) {
@@ -295,7 +306,11 @@ export function App() {
             </Sidebar>
           </LayoutGroup>
 
-          <SidebarInset ref={main} className="desktop-main" onClick={sidebar.pinned ? dismissSidebarOnBackground : undefined}>
+          <SidebarInset ref={main} className="desktop-main"
+            onPointerDownCapture={sidebar.pinned ? beginWorkspacePress : undefined}
+            onPointerMoveCapture={sidebar.pinned ? trackWorkspacePress : undefined}
+            onPointerCancelCapture={sidebar.pinned ? trackWorkspacePress : undefined}
+            onClickCapture={sidebar.pinned ? dismissSidebarOnWorkspaceClick : undefined}>
             <div className="workspace-container">
               {(Object.keys(views) as Page[]).map((id) => {
                 const phase = id === page ? 'active' : id === outgoing?.page ? 'exiting' : 'idle'

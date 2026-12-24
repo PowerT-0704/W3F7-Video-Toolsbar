@@ -34,7 +34,9 @@
   font-size: .83rem;
   font-weight: 500;
   cursor: pointer;
+  transition: color 150ms ease-out;
 }
+.caption-tab:hover { color: var(--foreground); }
 .caption-tab[data-state=active] { color: var(--foreground); font-weight: 650; }
 .caption-tabs-list[data-measured=false] .caption-tab[data-state=active], .caption-tab-selection {
   background: color-mix(in oklch, var(--primary) 13%, var(--card));
@@ -242,6 +244,7 @@
   color: var(--muted-foreground);
   font-size: .875rem;
   text-align: center;
+  transition: background-color 160ms, border-color 160ms, color 160ms;
 }
 
 .caption-drop[data-over=true] {
@@ -252,6 +255,7 @@
 
 .caption-assets, .caption-queue {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: .45rem;
   max-height: 27rem;
   min-width: 0;
@@ -288,6 +292,9 @@
   font-size: .76rem;
 }
 
+.caption-asset-line > span { font-weight: 550; }
+.caption-asset-line small, .caption-progress-info { font-variant-numeric: tabular-nums; }
+.caption-asset-line small { font-weight: 400; }
 .caption-asset-fields { margin-top: .45rem; }
 .caption-queue-card { grid-area: queue; min-width: 0; min-height: 0; gap: .55rem; padding-block: .8rem; }
 .caption-queue-card > [data-slot=card-content] { display: flex; flex: 1; flex-direction: column; min-height: 0; gap: .55rem; }
@@ -297,13 +304,22 @@
 .caption-queue {
   flex: 1;
   align-content: start;
-  grid-template-columns: minmax(0, 1fr);
   min-height: 0;
   overscroll-behavior: contain;
 }
-.caption-queue li { display: flex; min-width: 0; padding: .13rem .25rem; align-items: center; gap: .15rem; }
-.caption-queue li:has([aria-pressed=true]), .caption-queue li:hover, .caption-row[data-current=true] { background: var(--accent); }
+.caption-queue li {
+  display: flex;
+  min-width: 0;
+  padding: .13rem .25rem;
+  align-items: center;
+  gap: .15rem;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+.caption-queue li:hover { background: var(--outline-hover); }
+.caption-queue li:has([aria-pressed=true]) { background: var(--accent); border-color: var(--field-hover); }
+.caption-row[data-current=true] { background: var(--accent); }
 .caption-queue-select { flex: 1; min-width: 0; border-radius: .45rem; padding: .18rem .38rem; text-align: left; cursor: pointer; }
+.caption-queue-select:focus-visible, .caption-current:focus-visible, .caption-jump:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
 .caption-queue-select:disabled { cursor: default; opacity: .6; }
 .caption-queue-select strong, .caption-queue-select small { display: block; overflow: hidden; text-overflow: ellipsis; }
 .caption-queue-progress { display: grid; min-width: 0; gap: .33rem; }
@@ -352,11 +368,12 @@
   background: #141419;
 }
 .caption-preview audio { width: 100%; }
-.caption-current-line { position: relative; display: grid; min-height: 2rem; place-items: center; }
-.caption-current { cursor: pointer; white-space: pre-line; text-align: center; padding: .2rem .7rem; font-size: .86rem; }
+.caption-current-line { position: relative; display: grid; min-width: 0; min-height: 3rem; place-items: center; }
+.caption-current { cursor: pointer; white-space: pre-line; overflow-wrap: anywhere; text-align: center; padding: .2rem .7rem; font-size: .86rem; }
 .caption-current:disabled { cursor: default; }
 
 .caption-table { overflow: auto; border: 1px solid var(--border); border-radius: .6rem; }
+.caption-table-heading, .caption-rows { scrollbar-gutter: stable; }
 .caption-rows { height: min(30rem, 45vh); overflow-y: auto; }
 .caption-row {
   display: grid;
@@ -370,11 +387,11 @@
 }
 .caption-row[data-failed=true] { box-shadow: inset 3px 0 var(--destructive); }
 .caption-table[data-animated=true] .caption-row { transition: background-color 180ms ease; }
-.caption-table-heading { height: 2rem; background: var(--muted); font-size: .77rem; }
-.caption-row textarea { resize: none; height: 3.25rem; }
+.caption-table-heading { height: 2rem; overflow: hidden; background: var(--muted); font-size: .77rem; }
+.caption-row textarea { display: block; resize: none; height: 3.25rem; padding-block: .35rem; line-height: 1.38; }
 .caption-times { display: grid; gap: .2rem; }
 .caption-row .caption-times input { padding: .18rem .3rem; font: .76rem ui-monospace, monospace; }
-.caption-line-number { display: flex; align-items: center; gap: .25rem; }
+.caption-line-number { display: flex; align-items: center; gap: .25rem; font-variant-numeric: tabular-nums; }
 .caption-jump { padding: .14rem .24rem; color: var(--muted-foreground); font-size: .75rem; cursor: pointer; }
 
 @media (max-width: 820px) {
